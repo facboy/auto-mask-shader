@@ -260,25 +260,38 @@ uniform float AutoMaskIsolation <
 > = 1.0;
 
 //Retention, the mirror of admission: a pixel the mask already claims keeps its place through a change
-//while a still masked pixel sits beside it. It opens its own category so the reach below hides with it.
+//while a claimed masked pixel sits beside it. It opens its own category so the settings below hide with it.
 uniform bool AutoMaskEstablished <
 	__UNIFORM_SLIDER_BOOL1
 	ui_label = "Keep an already-claimed pixel through a move";
-	ui_tooltip = "On, a pixel the mask already claims keeps its place through a change while a still masked pixel sits beside it.\nHolds the animating parts of a bar or a spinner, whose still neighbours outlast the animation\nA region the world has taken over clears as usual: its pixels leave together, leaving nothing still to rest on\nOff, a changed pixel is dropped and regrown only through the move memory";
+	ui_tooltip = "On, a pixel the mask already claims keeps its place through a change while a protected pixel sits beside it.\nHolds the animating parts of a bar or a spinner, whose protected neighbours outlast the animation\nA region the world has taken over clears as usual: its pixels leave together, leaving nothing to rest on\nOff, a changed pixel is dropped and regrown only through the move memory";
 	ui_category = "Retention";
 	ui_category_toggle = true;
 > = false;
 
-//How far retention walks for a still masked neighbour; a wider changed part falls back to the move
+//How far retention walks for a claimed masked neighbour; a wider changed part falls back to the move
 //memory. Its own reach, independent of the grow and isolation radii.
 uniform float AutoMaskEstablishReach <
 	__UNIFORM_SLIDER_FLOAT1
 	ui_label = "Retention reach in pixels";
-	ui_tooltip = "How far a still masked pixel can vouch for a changed one, as a distance in pixels.\nRaise it if a wide animating band still drops out, lower it if a revealed region lingers\nRead as 1 at the bottom, so retention cannot silently switch off";
+	ui_tooltip = "How far a protected pixel can vouch for a changed one, as a distance in pixels.\nRaise it if a wide animating band still drops out, lower it if a revealed region lingers\nRead as 1 at the bottom, so retention cannot silently switch off";
 	ui_category = "Retention";
 	ui_min = 1.0; ui_max = 32.0;
 	ui_step = 1.0;
 > = 16.0;
+
+//How different a neighbour's colour may be and still count as the same element, as a percentage of the
+//chromaticity range. A translucent bar darkens its own pixels without shifting their hue, so this holds
+//its dithered holes where the closing's luma step refuses them. Its own setting: the closing asks where
+//the element's outer contour is, this asks whether a neighbour is the same element.
+uniform float AutoMaskHue <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Colour difference counted as a different element (percent)";
+	ui_tooltip = "How much a neighbour's colour may differ, ignoring brightness, and still be taken for the same element retention is holding.\nA translucent bar darkens its own pixels without changing their hue, so raising this holds its dithered parts; too high and a hold can rest across a real element boundary";
+	ui_category = "Retention";
+	ui_min = 0.0; ui_max = 100.0;
+	ui_step = 1.0;
+> = 25.0;
 
 //Targets
 //Accumulator ping-pong: .r=confidence/debt, .g=hold, .b=motion, .a=whether the verdict could speak,
@@ -731,6 +744,17 @@ float AutoMaskEdgeKeep(float luma, float lumaCentre, bool inRange)
 	return (inRange && edge <= AutoMaskEdge) ? 1.0 : 0.0;
 }
 
+//The colour's chromaticity, its share of the pixel's own brightness, so a darkened pixel of the same
+//colour keeps the same value; the largest channel difference between the pair, as a percentage. Bounded
+//by `AutoMaskHue`, not the closing's luma step: a translucent bar darkens its pixels without shifting
+//their colour, so the luma step refuses a neighbour the colour test accepts.
+float AutoMaskHueStep(float3 a, float3 b)
+{
+	float3 ha = a / max(a.r + a.g + a.b, 1e-3);
+	float3 hb = b / max(b.r + b.g + b.b, 1e-3);
+	return max(abs(ha.r - hb.r), max(abs(ha.g - hb.g), abs(ha.b - hb.b))) * 100.0;
+}
+
 //Horizontal closing bounded by luma edge, plus the row's still count for the isolation gate and the
 //centre verdict the vertical pass reads its column and diagonals off. It also carries both ping-pong
 //back-edges: the accumulator's and, on the compute path, the drift pair's.
@@ -750,13 +774,17 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//is the back-edge, so next frame's accumulator reads this frame.
 	float4 centre = tex2D(AutoAccumB, texcoord);
 	float mask = centre.r;
+	//A pixel the verdict itself claims, carried to .b so the vertical pass counts a column off it. A
+	//retention hold raises it too, so the hold is published claim-worthy and not as closing growth.
+	float claimed = step(0.5, centre.r);
 	#if AutoMaskCompute == 1
 		//The drift pair's own back-edge: this frame's offset, which the accumulator stored to B, is
 		//carried back to A here. It is already taken against the frame this pass stores as `before`,
 		//so the copy is verbatim and the target is RGBA16F.
 		float4 drift = tex2D(AutoDriftB, texcoord);
 	#endif
-	float lumaCentre = AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord).rgb);
+	float3 rgbCentre = tex2D(ReShade::BackBuffer, texcoord).rgb;
+	float lumaCentre = AutoMaskLuma(rgbCentre);
 	//The loop's own centre step contributes only what the two taps above already gave: at zero offset
 	//the luma is the centre's own, so the edge test passes, and the neighbour is the centre verdict.
 	float nearby = step(0.5, centre.r);
@@ -779,47 +807,55 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		nearby += abs(float(i)) <= reach ? step(0.5, neighbour) : 0.0;
 		mask = max(mask, neighbour * keep);
 	}
-	//Retention: a pixel the mask claimed last frame keeps its place while a still masked pixel sits
-	//beside it on the same side of the contour. The claim is tested first, so only a published pixel
-	//that has now dropped pays for the walk. `tex2Dlod`, because the break makes the iteration vary.
+	//Retention: a pixel the mask claimed last frame keeps its place while a claimed pixel this frame
+	//sits beside it on either axis; no stillness is asked of that neighbour, so a mask pixel that
+	//flickers still vouches. A hold is marked claim-worthy in .b, so next frame it can hold in turn,
+	//while a pixel the closing grew into the world cannot: else the growth seeds the hold and back.
 	[branch]
-	if (AutoMaskEstablished && mask < 0.5
-	    && step(0.5, tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).a) > 0.5){
-		//One pixel wide at least, so retention cannot silently switch off; integral, since a fractional
-		//bound would just round.
-		int retReach = int(max(floor(AutoMaskEstablishReach + 0.5), 1.0));
-		float rest = 0.0;
-		[loop]
-		for (int d = 0; d < 2; d++){
-			float2 dir = (d == 0) ? float2(texel.x, 0.0) : float2(0.0, texel.y);
+	if (AutoMaskEstablished){
+		//The checkbox's branch holds the history tap and the mask test, so neither is read while it is off.
+		[branch]
+		if (mask < 0.5 && tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).a > 0.75){
+			//One pixel wide at least, so retention cannot silently switch off; integral, since a
+			//fractional bound would just round.
+			int retReach = int(max(floor(AutoMaskEstablishReach + 0.5), 1.0));
+			float rest = 0.0;
 			[loop]
-			for (int j = -retReach; j <= retReach; j++){
-				if (j == 0)
-					continue;
-				float2 uvN = texcoord + dir * float(j);
-				float4 nb = tex2Dlod(AutoAccumB, float4(uvN, 0.0, 0.0));
-				//The closing's own luma bound, so a closed region cannot rest on a different element
-				//across a contour within the reach.
-				float nbLuma = AutoMaskLuma(tex2Dlod(ReShade::BackBuffer, float4(uvN, 0.0, 0.0)).rgb);
-				if (nb.r > 0.5 && nb.b < 0.5 && abs(nbLuma - lumaCentre) * 255.0 <= AutoMaskEdge){
-					rest = 1.0;
-					break;
+			for (int d = 0; d < 2; d++){
+				float2 dir = (d == 0) ? float2(texel.x, 0.0) : float2(0.0, texel.y);
+				[loop]
+				for (int j = -retReach; j <= retReach; j++){
+					if (j == 0)
+						continue;
+					float2 uvN = texcoord + dir * float(j);
+					float4 nb = tex2Dlod(AutoAccumB, float4(uvN, 0.0, 0.0));
+					//The same element, judged on hue rather than the closing's luma step: a translucent
+					//bar darkens its own pixels without shifting their hue, so the luma step refuses the
+					//dithered holes this holds.
+					float3 rgbN = tex2Dlod(ReShade::BackBuffer, float4(uvN, 0.0, 0.0)).rgb;
+					if (nb.r > 0.5 && AutoMaskHueStep(rgbN, rgbCentre) <= AutoMaskHue){
+						rest = 1.0;
+						break;
+					}
 				}
+				if (rest > 0.5)
+					break;
 			}
-			if (rest > 0.5)
-				break;
+			if (rest > 0.5){
+				mask = 1.0;
+				claimed = 1.0;	//A hold is a claim: next frame it may hold, and it rides the alpha above 0.75
+			}
 		}
-		if (rest > 0.5)
-			mask = 1.0;
 	}
 	//.b is the centre's own verdict, which the vertical pass needs to count a column or a diagonal:
-	//those runs cross this pass rather than lying along it, so a row count cannot supply them. .a is the
+	//those runs cross this pass rather than lying along it, so a row count cannot supply them. It is
+	//raised for a retention hold too, so the vertical pass publishes that hold as a claim. .a is the
 	//centre luma, which that pass would otherwise recompute at every tap.
 	carry = centre;
 	#if AutoMaskCompute == 1
 		driftCarry = float4(drift.rgb, 1.0);
 	#endif
-	return float4(mask, nearby / AUTOMASK_COUNT_SCALE, step(0.5, centre.r), lumaCentre);
+	return float4(mask, nearby / AUTOMASK_COUNT_SCALE, claimed, lumaCentre);
 }
 
 //Vertical closing bounded by luma edge, plus the box's still count and the isolation gate's line test.
@@ -884,15 +920,20 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 			mask = 0.0;
 	}
 
-	//Next frame's history: the frame this pass was drawn over, with the settled mask in the alpha. The
-	//restore reads the frame back where the mask is set.
+	//Next frame's history: the frame drawn over, with the settled mask in the alpha the restore reads.
+	//With retention on, 1.0 means claim-worthy (verdict or a hold) and 0.5 a pixel the closing merely
+	//grew into, so growth cannot seed a hold; both clear the 0.5 readers, so the drawn mask is unchanged.
 	#if AutoMaskDepthMotion == 1
 		//This frame's depth, for the next frame's comparison. A frame with no depth bound stores the
 		//depth buffer's own constant, so comparing it against itself next frame is no change.
 		depthStore = ReShade::GetLinearizedDepth(texcoord).xxxx;
 	#endif
 	float3 frame = tex2D(ReShade::BackBuffer, texcoord).rgb;
-	return float4(frame, mask);
+	//centre.b is the horizontal pass's claim flag: the verdict, or a retention hold it raised.
+	float alpha = AutoMaskEstablished
+		? (mask > 0.5 ? (centre.b > 0.5 ? 1.0 : 0.5) : 0.0)
+		: mask;
+	return float4(frame, alpha);
 }
 
 #if AutoMaskAntiBloom == 1
@@ -937,6 +978,17 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		__UNIFORM_SLIDER_BOOL1
 		ui_label = "Diagnostics: confidence view";
 		ui_tooltip = "On, the overlay draws each pixel in one of two flat colours instead of grading it: cyan where the mask already includes it, magenta where it is on its way in but not there yet.\nNothing at all below zero, so a pixel still recovering from a move shows as the plain picture";
+		ui_category = "Diagnostics";
+	> = false;
+
+	//Provenance view: why a masked pixel is in the mask, in three hues far enough apart to tell at a
+	//glance: green the verdict claims it, magenta retention holds it, blue only the grow radius reached
+	//it, plain where the mask does not. Green against yellow was too hard to separate. The verdict is the
+	//accumulator's; the rest of the mask is told apart by the published alpha, 1.0 claim and 0.5 growth.
+	uniform bool UIDebugProvenance <
+		__UNIFORM_SLIDER_BOOL1
+		ui_label = "Diagnostics: provenance view";
+		ui_tooltip = "On, the overlay shows why each masked pixel is masked.\nGreen: the accumulator claims it in its own right. Magenta: retention holds it. Blue: only the mask grow radius reached it.\nPlain picture where the mask does not cover the pixel";
 		ui_category = "Diagnostics";
 	> = false;
 
@@ -1010,6 +1062,17 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		if (!UIDebugMotion && UIDebugConfidence){
 			mark = confidence >= 0.5 ? float3(0.0, 1.0, 1.0) : float3(1.0, 0.0, 1.0);
 			tint = confidence > 0.0 ? 1.0 : 0.0;
+		}
+		//Provenance view: green where the verdict claims the pixel, magenta where retention holds it, blue
+		//where only the grow radius reached it, nothing where the mask does not. Three hues far apart so
+		//they separate at a glance. The verdict is the accumulator's; the rest of the mask is told apart by
+		//the published alpha, 1.0 a claim and 0.5 the closing's growth.
+		if (!UIDebugMotion && UIDebugProvenance){
+			float inMask = step(0.5, stored.a);
+			float held = (AutoMaskEstablished && step(0.75, stored.a) > 0.5) ? 1.0 : 0.0;
+			mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
+			     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0));
+			tint = inMask;
 		}
 		color = lerp(color, mark, tint * 0.7);
 

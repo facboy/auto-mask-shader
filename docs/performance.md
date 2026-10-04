@@ -279,18 +279,33 @@ unexamined for so long.
 ## 15. The retention walk, behind its checkbox
 
 `AutoMaskEstablished` adds a walk of both axes in `PS_DilateH` to hold an element's animating parts while a
-still masked pixel sits beside them. It is a live checkbox with a live reach (`AutoMaskEstablishReach`), so
-neither is a variant: the branch and the bound are compiled into every variant and the walk's cost is a
-runtime question. `PS_DilateH` 53 → **107** on the pixel path and 56 → **110** with compute — of which 10
-are the uniform bound's own index setup (`round_ni`/`ftoi` for the loop limit, an `itof` a step to rebuild
-the int index as a float), the rest the reach of 16 either way plus the frame tap each step bounds it by.
-The static rise is the unrolling the `[loop]` directive suppresses at run time, not code that runs: the walk
-is gated on the checkbox, on the pixel having dropped, and on last frame's mask having published it, so the
+claimed masked pixel sits beside them, plus the claim/growth split in `PS_DilateV`'s alpha write that keeps
+the hold in place. It is a live checkbox with a live reach (`AutoMaskEstablishReach`) and colour bound
+(`AutoMaskHue`), so none is a variant: the branch and the bounds are compiled into every variant and the
+walk's cost is a runtime question.
+`PS_DilateH` 53 → **114** on the pixel path and 56 → **117** with compute — of which 10 are the uniform
+bound's own index setup (`round_ni`/`ftoi` for the loop limit, an `itof` a step to rebuild the int index as
+a float), the rest the reach of 16 either way plus the frame tap each step bounds it by. `PS_DilateV` 69 →
+**73**, or 77 with the depth check: the alpha write and its claim test. The static rise is the
+unrolling the `[loop]` directive suppresses at run time, not code that runs: the walk is gated on the
+checkbox, on the pixel having dropped, and on last frame's mask having published it claim-worthy, so the
 pixel path the checkbox defaults to issues one `if_nz` and none of it. With the box on, only a pixel that
-was in the mask last frame and has just left pays the walk, and the walk ends at the first still masked
-pixel within the luma bound, so a bar with its still part a few pixels away pays a few taps rather than the
-whole reach. Nothing here is a variant's cost: with the box off no pass moves and the published mask is
-byte-identical.
+was in the mask last frame and has just left pays the walk, and the walk ends at the first claimed masked
+pixel within the colour bound, so a bar with its claimed part a few pixels away pays a few taps rather
+than the whole reach. Nothing here is a variant's cost: with the box off the walk and the claim split
+are both skipped and the published mask is byte-identical.
+
+**The gate's history fetch sits behind its own checkbox.** The checkbox's branch holds the history tap
+and the mask test, so neither is read while it is off. It is the same class of dead per-pixel tap as §12
+and §14. The claim split in `PS_DilateV` is one `movc` rather than a second early `return`, so the depth
+store and the frame write are emitted once instead of twice.
+
+**The hold must not seed the closing.** A hold is written into the horizontal pass's output, so the vertical
+closing grows it like anything else, and if the published alpha treated that growth as a claim too, the two
+would feed each other: the growth seeds the hold, the hold seeds the growth, and the mask walks a band into
+the world below a bar one pixel a frame, widening with the reach. The split in the alpha write is what stops
+it — verdict-claimed and retention-held publish 1.0, closing-growth-only publishes 0.5, and both read the
+same 0.5 threshold, so the drawn mask is unchanged while only a real claim can be held.
 
 ## 16. Openings left
 
@@ -302,8 +317,8 @@ byte-identical.
   defaults, `PS_DilateV` 4 → 8 samples a pixel when the gate is switched on. What the four runs already
   get for free is the box share and the column count, both read out of the one `texAutoDilate` tap per
   offset.
-- **The accumulator's static footprint — arithmetic, not an opening.** `PS_Accum` (93, or 152 with the
-  depth check) and `CS_Accum` (198, or 259) carry the pinned-colour count's four `eq` groups of three
+- **The accumulator's static footprint — arithmetic, not an opening.** `PS_Accum` (92, or 151 with the
+  depth check) and `CS_Accum` (197, or 258) carry the pinned-colour count's four `eq` groups of three
   `and`s each. The count feeds `stable` and the changed/active tally, so it is computed on both paths
   whatever else changes; there is no cheaper form to fold into. `AutoMaskClipped` returning `int` rather
   than `float` is a separate, smaller pin with no cost either way —
@@ -311,13 +326,13 @@ byte-identical.
   performance decision.
 - **The move-memory clamp's uniform test — measured, and left.** `AutoMaskMoveMemory > 0.0` guards the
   banked-debt clamp inside `AutoMaskDecay`, and fxc flattens it to a predicate and a `movc` rather than a
-  branch: `PS_Accum.asm:242-246` is `lt r3.x, l(0), cb0[0].w`, a `mul` and a `min` inside a one-line
+  branch: `PS_Accum.asm:249-253` is `lt r3.w, l(0), cb0[0].w`, a `mul` and a `max` inside a one-line
   `[branch] if`, then the `movc` that selects the clamped value. It is the same shape as §11, §12 and
   §14, but not the same conclusion: the branch's slot is paid at every setting, while the `mul` and
-  `min` it skips per pixel are wanted at the default — `AutoMaskMoveMemory` ships at
+  `max` it skips per pixel are wanted at the default — `AutoMaskMoveMemory` ships at
   `2.0 × AutoMaskTargetFPS`, so the clamp runs almost every frame a pixel is falling, and only `0` turns
-  it dead. Adding `[branch] if` costs one static slot on each accumulator (93 → 94, 198 → 199; the depth
-  variants 152 → 153, 259 → 260) to speed up `0`, the low end whose own tooltip is "forgets a move the
+  it dead. Adding `[branch] if` costs one static slot on each accumulator (92 → 93, 197 → 198; the depth
+  variants 151 → 152, 258 → 259) to speed up `0`, the low end whose own tooltip is "forgets a move the
   frame after it happens". Measured and left, on the trade rather than the arithmetic — the same
   wrong-way-round trade `docs/performance_compute.md` §5 refuses for the drift channel.
 

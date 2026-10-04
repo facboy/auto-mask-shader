@@ -151,15 +151,24 @@ here — `bank`, `gate`, `hold`, `motion` — both are listed under it.
   deadband, the pinned-colour count, the depth-change test and the frame rate.
   Each takes what it needs sampled already, so neither path's sampling form moves onto the other's
   (`docs/refactor-candidates.md`).
+- **provenance view** — `UIDebugProvenance`, diagnostics only: why a masked pixel is masked, in four flat
+  colours — green the verdict claims it, magenta retention holds it, blue only the grow radius reached it,
+  plain the mask does not cover it. It reads the accumulator and the published alpha the restore already
+  fetches, so it owns no pass or target, and it is the reading the confidence view cannot give because
+  that view is upstream of retention (`docs/performance_diagnostics.md` §6).
 - **bank** — two senses, told apart by the object. Of *scenery*: wrongly taken into the mask as
   interface, i.e. kept protected because neither comparison caught it — "the sky is banked". Of a *cost*
   or *debt*: accrued — "the debt it banks". Both are about laying something away
   (`docs/drift-snap-review.md`).
 - **retention / established pixel** — `AutoMaskEstablished`: a pixel the mask already claims keeps its
-  place through a change while a still masked pixel sits beside it, so an element's animating parts ride
-  on the still part around them. The mirrored counterpart of admission, which gates entry; the claim is
-  last frame's published mask and the still neighbour is a walked reach (`AutoMaskEstablishReach`) in
-  `PS_DilateH`. A region the world has taken over flips whole and clears as usual (`docs/core-model.md`).
+  place through a change while a claimed masked pixel sits beside it, so an element's animating parts ride
+  on the claimed part around them. Only the neighbour's claim is asked, not its motion, so a flickering
+  mask pixel still vouches; and it is judged on chromaticity (`AutoMaskHue`, a percentage), not the
+  closing's luma step, because a translucent bar darkens its own pixels without shifting their hue. The
+  mirrored counterpart of admission, which gates entry; the claim is last frame's published mask and the
+  neighbour is a walked reach (`AutoMaskEstablishReach`) on both axes in `PS_DilateH`. A region the world
+  has taken over flips whole and clears as usual, and a pixel the closing merely grew into is not
+  claim-worthy, so a hold cannot feed the growth (`docs/core-model.md`).
 
 ## The gate
 
@@ -284,7 +293,7 @@ readings.
 | `AutoMaskRise` | Frames still before marked as interface | Duration of stillness needed to mark; sets the gain. |
 | `AutoMaskForget` | Frames of change absorbed before a still pixel starts decaying out of the mask | The bridge's window; animation inside it is never banked. |
 | `AutoMaskFall` | Frames moving before unmarked as interface | Duration of change before unmarking; sets the cost. |
-| `AutoMaskMoveMemory` | Frames a move is remembered | Duration of still frames a move is remembered for; the debt clamp. |
+| `AutoMaskMoveMemory` | Frames a move is remembered | Duration of still frames a move is remembered for; the floor the debt descends to, one `AutoMaskFall` a frame. |
 | `AutoMaskMotion` | Motion needed to trust stillness (percent) | Share of the screen that must change before stillness is credited. The premise; opens `Is the scene in motion?`. |
 | `AutoMaskDepthEps` | Depth step counted as a change (metres) | How far a surface must move toward or away from the view in one frame to count; uniform across the screen, since the change converts back to metres against the far plane ReShade supplies. The depth ramp is footed at half this, so smaller changes add nothing. Read only with `AutoMaskDepthMotion`. |
 | `AutoMaskDepthOnly` | Depth only, not added to the picture | Which witness the world-drawn reading is taken from with depth compiled in — depth added to the picture, or depth alone; also read only with `AutoMaskDepthMotion`. |
@@ -339,8 +348,9 @@ readings.
   step per frame, so a slider position is the duration it names and nothing else is retuned with it.
   The drift horizon is a duration of the other kind: its slider is already in seconds.
 - **widget family** — the choice between `__UNIFORM_DRAG_FLOAT1` and `__UNIFORM_SLIDER_FLOAT1`. The
-  duration settings drag over free values; everything else is a stepped slider. A mismatch between the
-  annotation's family and the declared type is a silent ReShade UI bug.
+  duration settings drag over free values, and so does a share swept against the overlay (`AutoMaskHue`,
+  a percentage); everything else is a stepped slider. A mismatch between the annotation's family and the
+  declared type is a silent ReShade UI bug.
 
 ## Passes and wiring
 

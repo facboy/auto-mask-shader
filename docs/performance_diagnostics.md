@@ -8,7 +8,7 @@ paths, and neither tabulates the overlay.
 
 Companions: `docs/performance.md` and `docs/performance_compute.md` (the other paths, and the bytecode
 method), `docs/core-model.md` (the readings the views draw), `docs/verification.md` (the check, and the
-scenarios that need a game).
+scenarios that need a game). §6 is the provenance view, which draws why a pixel is in the mask.
 
 ## 1. Where the cost sits
 
@@ -18,23 +18,24 @@ alone:
 
 | variant | entry point | slots | samples |
 | --- | --- | ---: | ---: |
-| `diagnostics` | `PS_Restore` | 40 (8 without) | 4 (2 without) |
-| `diagnostics-compute` | `PS_Restore` | 114 (8 without) | 5 (2 without) |
-| `diagnostics-depth` | `PS_Restore` | 89 (8 without) | 7 (2 without) |
-| `diagnostics-compute-depth` | `PS_Restore` | 162 (8 without) | 8 (2 without) |
+| `diagnostics` | `PS_Restore` | 45 (8 without) | 4 (2 without) |
+| `diagnostics-compute` | `PS_Restore` | 121 (8 without) | 5 (2 without) |
+| `diagnostics-depth` | `PS_Restore` | 96 (8 without) | 7 (2 without) |
+| `diagnostics-compute-depth` | `PS_Restore` | 167 (8 without) | 8 (2 without) |
 
 Two facts, both read from the report and the `.asm`:
 
 - **The overlay owns no pass and no target.** It reads the accumulator and the 1×1 `MotionStat` inside
   `PS_Restore`'s `#if AutoMaskDiagnostics` block, so the tint is drawn in the pass that already writes
   the frame. On the pixel path that is two extra taps — `AutoAccumB` and the 1×1 `MotionStat`. The
-  depth normals probe is the largest block: 89 slots and seven taps with the depth switch on, rising to
-  162 where the compute path's step readout (§5) is compiled in beside it.
+  depth normals probe is the largest block: 96 slots and seven taps with the depth switch on, rising to
+  167 where the compute path's step readout (§5) is compiled in beside it.
 - **The overlay adds one full-resolution tap to `PS_Restore`.** `PS_Restore` is 8 slots and two taps
-  (`BackBuffer`, `AutoHistory`) without the overlay, and 40 and four with it: the per-pixel tint's fetch
+  (`BackBuffer`, `AutoHistory`) without the overlay, and 45 and four with it: the per-pixel tint's fetch
   of `texAutoAccumB` and the corner marker's read of `MotionStat`, which is one texel. The compute paths
   are the same shape, plus the step readout's one-texel fetch of `AutoStep` (§5): the digit is guarded, so
-  it costs its slots only where the auto-detect toggle can be on.
+  it costs its slots only where the auto-detect toggle can be on. The provenance view (§6) adds a branch
+  and no tap: it reads the published alpha `PS_Restore` already fetches for the restore.
 
 The overlay's own frame, on the pixel path, is therefore ~29.5 MB of traffic the default path does not
 move: the restore's read of `texAutoAccumB`, one full-resolution fetch a frame. The corner marker's read
@@ -133,7 +134,27 @@ compute paths' `PS_Restore`: 40 → 114 slots and 4 → 5 taps, the extra texel 
 further 89/162 on the depth variants where the normals probe is also compiled in. The arithmetic sits
 inside the corner branch, so a pixel outside the corner pays only the predicate.
 
-## 6. How to verify a change here
+## 6. The provenance view
+
+The overlay could say whether a pixel was *in* the mask but not *why*. The confidence view reads the
+accumulator, which is upstream of retention, so a retained pixel still shows black there — the one reading
+that would explain a hole in an element looked like no evidence at all. The provenance view draws the three
+ways a pixel enters the mask, off values `PS_Restore` already holds:
+
+- **green** — the verdict claims it in its own right (`step(0.5, AutoAccumB.r)`).
+- **magenta** — retention holds it (only with `AutoMaskEstablished`).
+- **blue** — only the closing's grow radius reached it.
+- **plain** — the mask does not cover the pixel.
+
+**It reads the channels already in hand, so it owns no pass, target or definition and adds no tap.** Green
+is the accumulator value the tint already fetched; magenta and blue are the published alpha `PS_Restore`
+already fetches for the restore, split at the 0.75 the retention seed uses — 1.0 is claim-worthy, 0.5 is
+growth-only. With retention off the alpha is the mask alone, so no pixel reads magenta. The three hues are
+far apart on purpose: green against yellow was too close to separate at a glance. It is a fourth view
+beside the motion, confidence and normals views, so it is a `UIDebugProvenance` checkbox and not a slider or
+a definition, by the same rule the other checkboxes follow.
+
+## 7. How to verify a change here
 
 `uv run tools/verify_shaders.py check --hashes --opcodes`, before and after, exactly as on the other
 paths:

@@ -103,13 +103,14 @@ The filter below ships off, so the mask is unchanged out of the box.
 ### Retention
 
 Holds the parts of an element that animate — a health or stamina bar refilling, a spinner, a scrolling
-list — while the still part of the element around them keeps the mask. It ships off, so the mask is
+list — while the protected part of the element around them keeps the mask. It ships off, so the mask is
 unchanged out of the box.
 
 | Setting | What it does |
 | --- | --- |
-| **Keep an already-claimed pixel through a move** | On, a pixel already in the mask keeps its place through a change while a still protected pixel sits beside it. A region the world has taken over still clears as usual, since every pixel there leaves at once and there is nothing still to rest on. |
-| **Retention reach in pixels** | How far a still protected pixel can vouch for a changed one. Raise it if a wide animating band still drops out; lower it if a revealed region lingers. Shown only while the switch above is on. |
+| **Keep an already-claimed pixel through a move** | On, a pixel already in the mask keeps its place through a change while a protected pixel sits beside it. The neighbour only has to be protected, not perfectly still, so one that still flickers a little can vouch. A region the world has taken over still clears as usual, since every pixel there leaves at once and there is nothing to rest on. |
+| **Retention reach in pixels** | How far a protected pixel can vouch for a changed one, left and right and up and down. Raise it if a wide animating band still drops out; lower it if a revealed region lingers. Shown only while the switch above is on. |
+| **Colour difference counted as a different element (percent)** | How much a neighbour's colour may differ, ignoring brightness, and still be treated as the same element. A see-through bar darkens its own pixels without changing their hue, so raising this holds its dithered parts; too high and a hold can rest across a genuine element boundary. Shown only while the switch above is on. |
 
 ### Anti-bloom
 
@@ -125,14 +126,15 @@ a compile-time switch and on by default.
 On, the overlay draws one reading over the picture, and the toggles below pick which. Each tints only
 the pixels it names and leaves the rest exactly as the game drew it. Compare it against the game
 underneath: that is the only way to tell a genuine mistake from something the shader can never get
-right. The **motion view**, with the **motion gain** that belongs to it, is the one to use; the two
-views below it are development readings.
+right. The **motion view**, with the **motion gain** that belongs to it, is the one to use; the views
+below it are development readings.
 
 | Setting | What it draws |
 | --- | --- |
 | **Diagnostics: motion view** | Red where the frame sees a change, nothing where it does not. This is the view to watch while setting the RGB step: no red over something you can see moving means the setting is above it. |
 | **Diagnostics: motion gain** | Brightens the red motion reading, so a change too small to see becomes visible. |
 | **Diagnostics: confidence view** | Two flat colours rather than a grade: **cyan** where the mask already includes the pixel, **magenta** where it is part-way there but has not made it yet. Magenta over dim scenery, with no interface there, is the shader part-way to protecting the world. |
+| **Diagnostics: provenance view** | Why each masked pixel is masked. **Green**: the accumulator claims it in its own right. **Magenta**: retention is holding it. **Blue**: only the mask grow radius reached it. Nothing where the mask does not cover the pixel. Reach for this when a region you expected to be held is not, or one you expected to clear lingers: it says which of the three is doing it. |
 | **Diagnostics: depth normals** *(depth check only)* | White where the surface faces up or down — the floor and ceiling, which depth motion cannot see on a walk — and black where it faces the way you walk. |
 
 The small block in the bottom-left corner is always drawn, and its colour tells you what the whole
@@ -184,17 +186,19 @@ time:
 - **A panel opening over a scene that has already stopped.** It is caught only by its own opening
   movement, so a small or slow one may not be.
 - **Something that moves while the world is stopped falls out of the mask.** A spinner, a flashing icon,
-  a looping background: those pixels keep changing and drop out. This is the trade that keeps a stopped
-  scene from filling in. **Keep an already-claimed pixel through a move** is the exception for the parts
-  of an element that were already in the mask, since the still element around them still vouches for them.
+  a looping background: those pixels keep changing and drop out. Brief movement is absorbed by **Frames of
+  change absorbed before a still pixel starts decaying out of the mask** even while the world is stopped,
+  but animation that outlasts that window falls out. This is the trade that keeps a stopped scene from
+  filling in. **Keep an already-claimed pixel through a move** is the exception for the parts of an element
+  that were already in the mask, since a protected pixel beside them still vouches for them.
 - **A frame that is fully black or fully white never counts as still**, since a colour at the top or
   bottom of its range may be saturated rather than motionless. A letterbox bar or a hard fade gains no
   protection while it stays that colour.
 - **Interface that animates for a long stretch loses its protection.** Raise **Frames of change absorbed
   before a still pixel starts decaying out of the mask**, or turn on **Keep an already-claimed pixel
-  through a move** so the animating parts are held by the still part of the element around them.
+  through a move** so the animating parts are held by the protected part of the element around them.
 - **An animating part wider than twice the retention reach may still drop out.** Retention holds a
-  changed pixel only while a still protected pixel is close enough to vouch for it, so a very wide moving
+  changed pixel only while a protected pixel is close enough to vouch for it, so a very wide moving
   band is left to the move memory and the fall timing. Raise **Retention reach in pixels** for one.
 - **A player character tethered to the camera in third-person games.** Running forward, the camera moves
   with you, so your character's back stays locked at the same screen position — identical to a HUD

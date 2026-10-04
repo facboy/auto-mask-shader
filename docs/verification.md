@@ -195,18 +195,41 @@ looking at is current.
   branch is compiled in either way and the hashes move with it; what must be identical is the **output** —
   with the box off the branch is skipped and the mask is exactly the pre-change one, which is the
   property to re-read off-GPU as the mask, not as the bytecode. On: the animating part must stay in the
-  mask while the still part of the element surrounds it, forming on without the two-second blank the move
-  memory would otherwise leave. The negative control is the
-  whole point of the rule and the one to watch hardest: close a menu, or reveal world behind any element,
+  mask while a claimed pixel of the element sits within the reach, forming on without the two-second
+  blank the move memory would otherwise leave. Only the neighbour's **claim** is asked, not its motion,
+  so a mask pixel that flickers by a couple of levels still vouches — a stillness test would refuse it.
+  It is bounded on **chromaticity** (`AutoMaskHue`, a percentage), not the closing's `AutoMaskEdge`: a
+  translucent bar darkens its own pixels as it drains, its dither steps 50–80 levels, so the luma bound
+  refuses the dithered holes even with a claimed pixel one pixel away. Sweep the colour bound down to zero
+  and the hold collapses to the luma behaviour; raise it and the bar's dithered interior fills, until it
+  is high enough to rest across a real element boundary, which is the failure to watch. The negative
+  control is the one to watch hardest: close a menu, or reveal world behind any element,
   and the region must clear at the **fall** timing exactly as it did before — if it lingers for
-  `AutoMaskMoveMemory` instead, the retention is reading a still neighbour where it should not, and the
-  reach or the neighbour test is what to look at. Two properties to read on the overlay: the confidence
-  view must show the animating part held at or above the verdict while the still part is cyan, and the
-  motion view must show the same part red, which is the reading retention is overriding. Its bound is the
-  reach: a changed part wider than about `2 × AutoMaskEstablishReach` pixels has no still neighbour to
-  rest on and falls back to the memory, so a full-width moving band is the expected non-fix. The reach is
-  a live slider in its own `Retention` category, so a bar that still drops out is widened rather than
-  recompiled.
+  `AutoMaskMoveMemory` instead, the retention is reading a claimed neighbour where it should not, and the
+  reach or the neighbour test is what to look at. **Read it off the mask view, not the confidence view:
+  the confidence view reads the accumulator, before retention runs, so a retained pixel still shows
+  black there** — retention edits the closing's mask, which only the mask view and the final picture see.
+  Its bound is the reach: a changed part wider than about `2 × AutoMaskEstablishReach` pixels has no claimed
+  neighbour to rest on and falls back to the memory, so a full-width moving band is the expected non-fix.
+  The reach is a live slider in its own `Retention` category, so a bar that still drops out is widened
+  rather than recompiled. **The failure to watch for is growth across the element's edge.** Retention holds
+  on both axes, and a held pixel rides the pass the vertical closing grows, so the thing that must not
+  happen is the mask walking outwards: point it at a horizontal bar over dim world and the mask must stay
+  on the element, not creep a band into the world below it a pixel a frame as the reach is raised. The
+  clamp on it is the **claim**: if the closing's own one-pixel growth counted as a claim it would seed a
+  hold, the hold would seed the next growth, and the two would feed each other. The published alpha
+  therefore carries 1.0 for a verdict-claimed or retention-held pixel and 0.5 for one the closing merely
+  grew into, both above the 0.5 the readers threshold. Read off the mask view: raising
+  **Retention reach in pixels** must widen the hold along the element and never push its edge outward.
+- **The provenance view, `UIDebugProvenance`.** It draws why each masked pixel is masked, off the alpha
+  `PS_DilateV` already publishes: **green** verdict-claimed, **magenta** retention-held, **blue**
+  grow-radius-only, plain where the mask does not reach. It owns no pass, target or definition, so it must
+  leave the mask and the final picture identical. It must agree with the mask everywhere: with retention
+  off there must be no magenta at all, and a region the closing merely widened into scenery must read blue.
+  Use it on the case a hold is being judged for — a bar whose parts animate — to see whether the dropped
+  pixels are green (the verdict never lost them), magenta (retention kept them) or blue (only the grow
+  radius reached them), which is the distinction the confidence view cannot make because it reads the
+  accumulator before retention runs.
 - The drift channel's pair, both on the compute path: pan slowly across otherwise still scenery — a
   sky, a distant backdrop — and the backdrop must stay out of the mask while a HUD in the same frame
   stays in, which the overlay's motion view is where to watch, since the short comparison alone shows
@@ -354,7 +377,7 @@ looking at is current.
   second **AutoMask** block, or **Is the scene in motion?** drawn in the midst of **AutoMask** with a
   second **AutoMask** heading under it, is the failure to look for after any move of a uniform. Inside
   **Diagnostics** the order is the guide first: **motion view** with **motion gain** directly under it,
-  then the two development readings — **confidence view** and **depth normals**.
+  then the three development readings — **confidence view**, **provenance view** and **depth normals**.
 - The isolation gate, in the panel and in the mask: the checkbox ships off, so on first load **Isolated
   pixels** must show the gate alone with the count and radius hidden under it, and it must be a *second*
   gated category beside **RGB step detection**. With it on, a still speck with no still neighbourhood —

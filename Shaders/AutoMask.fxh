@@ -63,7 +63,8 @@ float AutoMaskRate(float frames)
 
 //One frame of the accumulator: the hold pays half a frame back while the pixel is still, the drawn
 //world turns stillness into interface, a bridge absorbs brief animation, and past that the debt is
-//banked. Returns the new confidence and hold.
+//banked, one frame's cost a frame, floored at the move memory rather than snapped to it. The bridge
+//fills whatever the premise says; the gain stays gated, so a stopped world cannot gain mask.
 float2 AutoMaskDecay(float conf, float held, bool stable, bool drawn, float earn, float cost)
 {
 	if (stable){
@@ -75,12 +76,15 @@ float2 AutoMaskDecay(float conf, float held, bool stable, bool drawn, float earn
 				conf = min(1.0, conf + earn);
 			}
 		}
-	} else if (drawn && held < AutoMaskForget){
+	} else if (held < AutoMaskForget){
 		held += 1.0;
 	} else {
 		conf = conf - cost * (1.0 - stable);
 		if (AutoMaskMoveMemory > 0.0){
-			conf = min(conf, -cost * AutoMaskMoveMemory * (1.0 - stable));
+			//Floored, not snapped: the memory is how deep a *sustained* move banks, and a lone blip
+			//that snapped to it banked the whole memory for a single frame, pinning every dithered
+			//pixel below the claim line that retention needs.
+			conf = max(conf, -cost * AutoMaskMoveMemory * (1.0 - stable));
 		}
 	}
 	return float2(conf, held);

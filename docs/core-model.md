@@ -79,11 +79,13 @@ setting sees any change at all, and the span is fixed rather than scaled with th
 levels around the deadband stay the boundary at every position.
 
 On the still side the reading becomes a **hold**, one-sided: while the world is not being drawn a still
-pixel is carried over untouched — no rise, no fall, no heal — while a moving pixel still falls. A stopped
-scene can therefore only lose mask, because a stopped world cannot tell a held HUD from its own backdrop,
-so stillness is not credited as interface there. The cost is a panel that opens into an already-paused
-scene, caught only if its arrival lifts the reading over `AutoMaskMotion`. Holding rather than adding also
-means the heal is part of crediting stillness and stops with it: a stopped world repays nothing.
+pixel is carried over untouched — no rise, no fall, no heal — so a stopped scene can only lose mask, since
+a stopped world cannot tell a held HUD from its own backdrop. A **moving** pixel still pays once the bridge
+is full: the bridge fills on a changing frame whatever the premise (below), and past `AutoMaskForget`
+frames of it the change banks its debt as it does while drawn. The cost is a panel that opens into an
+already-paused scene, caught only if its arrival lifts the reading over `AutoMaskMotion`. Holding rather
+than adding also means the heal is part of crediting stillness and stops with it: a stopped world repays
+the debt nothing, so a pixel already in debt stays there until the world is drawn again.
 
 One further exclusion follows from what the channels can tell the comparison: a frame pinned at all 0 or
 all 255 is never read as a hold. A wholly clipped colour is saturated rather than proved motionless — the
@@ -100,13 +102,21 @@ the colour un-pins.
 Stillness is only a hint — the world holds still too — and motion is proof, so the per-pixel signal is
 trusted asymmetrically. A change that lasts longer than the hold is **remembered** as what re-rendering
 from a new viewpoint looks like, and no panel is drawn that way. The memory lives in the sign of the
-accumulator's confidence, negative and clamped to the deepest a single move can reach, and a still frame
-pays back one frame's worth — so the two ends run on their own timescales: `AutoMaskRise` still frames to
+accumulator's confidence, **floored** at the deepest a sustained move can reach, and a still frame pays
+back one frame's worth — so the two ends run on their own timescales: `AutoMaskRise` still frames to
 protect (fast, or a HUD is never captured) against `AutoMaskMoveMemory` still frames to recover from a
 move (slow, so it outlasts a camera movement). `AutoMaskMoveMemory` is a duration rather than a confidence
 budget, and 0 restores the old behaviour exactly. Movement inside the hold is bridged and never banked,
 which keeps a draining bar or a scrolling list protected; past the hold it costs the element its
 protection until the debt clears. The graded magnitude survives only in the overlay.
+
+**A moving frame descends one `AutoMaskFall`; the memory is the floor, not the depth a frame snaps to.**
+The debt is `max(conf − cost, −cost × AutoMaskMoveMemory)`: a lone blip costs a single frame of fall and a
+sustained move walks down to the memory over `AutoMaskMoveMemory` frames. The memory is therefore a real
+bound and `AutoMaskFall` is the slider its label says: at 1, 2, 5 and 10 frames the pixel falls below the
+line on frames 1, 2, 5 and 10. The trade is that a scene cut is not unmarked in one frame; it takes that
+many frames of sustained change, so a pan clears less abruptly, and a short blip costs its own length,
+which is what lets a bar's dither stay claimed. `AutoMaskMoveMemory = 0` still bypasses the bound entirely.
 
 The frame sliders are whole frames, not confidence per frame: "X frames still before marked" is the fixed
 verdict step divided by X, and the conversion keeps a hair above the exact share (0.504 rather than 0.5) so
@@ -120,6 +130,15 @@ changing frame adds one to the bridge and a still frame pays half of one back, s
 the animation outweighs its pauses; it and `AutoMaskMoveMemory` are tuned against each other. An unbroken
 run let a pixel that animates with still gaps inside every window hold its mask indefinitely while
 visibly animating.
+
+**The bridge fills whatever the premise says, because a change is what it measures.** Gated on `drawn`
+as well, a stopped scene would send every blip straight to the debt floor — `max(conf − cost, −cost ×
+AutoMaskMoveMemory)` — which one changing frame reaches almost in full, and then freeze it there, since the
+recovery out of negative confidence is behind the same `drawn` gate. A pixel that flickers every half
+second while the world is stopped reached −30 and stayed; the bridge holds it at 0 instead. The gain is
+still gated on `drawn`, so a stopped world cannot turn stillness into interface — the one-sided hold is
+untouched — and a still pixel in a stopped scene changes nothing, since the gain and the bridge are
+different branches.
 
 The comparison is quantized onto whole levels and the **level counts** are what it subtracts
 (`round(now * 255.0)` against `round(before * 255.0)`), not the quantized colours. The history is stored on
@@ -153,24 +172,49 @@ spinner, a scrolling list — loses exactly those parts once the animation outla
 memory then keeps them out for its whole duration. The premise is screen-wide, so nothing downstream
 knows the changed pixels are a minority inside a still element.
 
-Retention is the mirror of admission: a pixel **the mask already claims** keeps its place while a still
-masked pixel sits beside it, so an element's animating parts ride on the still part around them. The
-claim is last frame's published mask, read from `texAutoHistory`'s alpha, which the vertical closing only
-then overwrites; the still neighbour is a walked reach along the row, read from this frame's verdict and
-motion channels in `texAutoAccumB`, bounded by the closing's own luma step so a closed region cannot rest
-on a different element that happens to sit within the reach. Retention can only keep a pixel last frame's
-mask already carried — the centre must itself have been published — so it never newly claims one. A pixel
-with neither the claim nor a still neighbour is not retained, which is what leaves the rule behaving after
-the element is gone: a region the world has taken over flips whole, so no still masked pixel remains
-inside it, the reach finds nothing to rest on, and the region clears at the fall rate exactly as it did.
-Retention therefore cannot extend how long a menu lingers — the case the move memory's duration was too
-blunt for — while it does hold a wide animating chunk, because the chunk is only ever a part of the element.
-In a stopped scene it still holds an element's animating part, since the still element around it stays
-claimed and still; that keeps a pixel the mask already carried and adds none, so the mask still cannot
-gain a pixel where the world has stopped.
+Retention is the mirror of admission: a pixel **the mask already claims** keeps its place while a claimed
+masked pixel sits beside it, so an element's animating parts ride on the claimed part around them. The
+claim is last frame's published mask read from `texAutoHistory`'s alpha; the neighbour is a walked reach
+on **both axes** — the row and the column — reading this frame's verdict channel in `texAutoAccumB`,
+bounded by its own colour step so a closed region cannot rest on a different element that happens to sit
+within the reach. **Only the neighbour's claim is asked, not its motion**: a mask pixel that flickers by a
+couple of levels — dither, temporal anti-aliasing, alpha bleed — fails a stillness test while still being
+mask, and a patch of such pixels then has nothing to rest on. Retention can
+only keep a pixel last frame's mask already carried, so it never newly claims one. A pixel with neither
+the claim nor a claimed neighbour is not retained, which is what leaves the rule behaving after the
+element is gone: a region the world has taken over flips whole, so no claimed pixel remains inside it, the
+reach finds nothing to rest on, and the region clears at the fall rate as it does without retention.
+Retention therefore cannot extend how long a menu lingers — the case the move memory handles too bluntly —
+while it does hold a wide animating chunk, because the chunk is only ever a part of the element. In a
+stopped scene it still holds an element's animating part, since the element around it stays claimed; that
+keeps a pixel the mask already carried and adds none, so the mask still cannot gain a pixel where the
+world has stopped.
+
+**The neighbour is judged on colour, not the closing's luma step** (`AutoMaskHue`). A translucent bar — a
+stamina or health fill over the world — darkens its own pixels as it drains, and its dither leaves
+adjacent pixels 50–80 levels apart, all above the closing's `AutoMaskEdge` default of 40. Keyed on luma the
+walk refuses the dithered holes even where a claimed pixel sits one pixel away; keyed on the colour's
+**chromaticity** — its share of its own brightness, which a darkening preserves — those neighbours read as
+the same element. Measured on a stamina bar, the luma bound holds 542 of 5,258 holes while a colour bound of
+25% holds 1,988; and of bar-to-scene pairs, while 70% fall under a 40-level luma step only 27% fall under
+a 40-level chromaticity step, so the colour test is far less likely to bridge a genuine element boundary.
+It is its own slider rather than `AutoMaskEdge` because it answers a different question — the closing asks
+where the element's outer contour is, this asks whether a neighbour is the same element — and because the
+right value depends on the element's own contrast. It reads as a percentage of the chromaticity range, a
+drag rather than a stepped track so the value sweeps easily.
+
+**The claim is narrower than the published mask, and that is what keeps the hold on the element.** The
+alpha publishes 1.0 only where the verdict claimed the pixel or retention held it; a pixel the closing
+merely **grew into** — the one-pixel spread its radius makes over an edge — publishes 0.5. Both are above
+the 0.5 the readers threshold, so the drawn mask, the restore and the anti-bloom are unchanged; only the
+retention seed distinguishes them. Without that split the closing's own growth seeds the hold, the hold
+rides the pass the vertical closing then grows, and each of the world's rows below a bar becomes the next
+bar in turn — a band that walks off the element a pixel a frame and widens with the reach. The horizontal
+pass marks a hold by raising `texAutoDilate`'s `.b`, which it writes back as the same 1.0, so a genuine
+hold is claim-worthy next frame while growth-only is not.
 
 The reach is a live slider (`AutoMaskEstablishReach`, 1–32 px), separate from the grow and isolation
-radii: it is how far a changed part may lie from the still part that vouches for it, and beyond it the
+radii: it is how far a changed part may lie from the claimed part that vouches for it, and beyond it the
 pixel falls back to the move memory. It is floored at 1 so the feature cannot silently switch off, and it
 is a slider rather than a constant because it is the lever on the case it exists for — a wider animating
 band needs a wider reach. The checkbox `AutoMaskEstablished` opens the `Retention` category and hides the
@@ -214,7 +258,9 @@ centre verdict `.b` that pass publishes, read at the taps `PS_DilateV` already t
 new pass, no new target and no extra uniform, and is taken only while the gate is ticked. It is on the
 verdict, not on colour. And because the box share stays as a first door rather than being replaced, the
 gate can only **rescue** a pixel the box dropped and never newly drops one, so with the checkbox clear the
-mask is byte-identical to the closing alone.
+mask is byte-identical to the closing alone. One interaction: the line test reads the same `.b` retention
+raises for a hold, so with both features on a held pixel counts as claimed down the column and its
+diagonals — it is in the mask, so that reads true, and the box share is unchanged.
 
 What the door reaches: a horizontal, vertical or either diagonal one-pixel stroke lies along one of the
 four lines, so it is rescued at every radius — the box share alone drops *every* one-pixel stroke from
@@ -291,8 +337,9 @@ These are inherent to the signal, not tuning problems, and belong in the README:
   readings.
 - **Something animating in a stopped scene is given up.** A spinner, a flashing icon, a background loop:
   while the world is not being drawn those pixels are still changing, so they read as moving and fall out
-  of the mask even though they may genuinely be interface. That is the price of the hold being one-sided,
-  and the right side to be wrong on.
+  of the mask even though they may genuinely be interface. Brief bursts are bridged by `AutoMaskForget`
+  even there, since the bridge fills whatever the premise says; animation that outlasts it is given up.
+  That is the price of the hold being one-sided, and the right side to be wrong on.
 - **Bloom can still find an edge at the HUD contour.** Suppression removes the UI as a bloom source, but a
   hard black step against a bright scene is itself contrast. Neither this shader nor `UIDetectMulti` blurs
   that step: the pack's blend is `lerp(colorOrig, color, maskChan)`, exactly proportional to the mask,

@@ -89,9 +89,12 @@ changing the verdict, the hold, the move memory, the clip exclusion or the accum
 - **The comparison subtracts level counts, not quantized colours** (`round(now * 255.0)` against
   `round(before * 255.0)`), and the clip exclusion is checked after that on the same grid.
 - **The hold is one-sided:** while the world is not being drawn a still pixel is carried over untouched —
-  no rise, no fall, no heal — while a moving pixel still falls. A stopped scene can only lose mask.
+  no rise, no fall, no heal — while a moving pixel still falls once its bridge is full. A stopped scene
+  can only lose mask, and cannot gain it.
 - **The move memory is a duration** of still frames, negative in the accumulator's confidence, and 0
-  restores the old behaviour exactly.
+  restores the old behaviour exactly. It is the **floor** the debt descends to one `AutoMaskFall` at a
+  time, not a depth a single moving frame snaps to: a lone blip costs one frame, `AutoMaskFall` is the
+  slider its label says, and a sustained move walks down over `AutoMaskMoveMemory` frames.
 - **The verdict carries no spatial term of its own.** Two things add one. **Admission is the term upstream
   of the verdict:** a pixel no claimed neighbour touches earns at `AUTOMASK_SEED_SHARE` of the rise, so a
   region can only start from a pixel still for twice the rise and a lone speck cannot seed one — the
@@ -100,12 +103,22 @@ changing the verdict, the hold, the move memory, the clip exclusion or the accum
   default, so the mask is the verdict exactly as before. **Retention is the term that holds a claim:** a
   pixel the mask already carries is still re-judged on its own colour alone, so an element whose parts
   animate — a refilling bar, a spinner — loses exactly those parts once the animation outlasts the hold.
-  A pixel the mask already claims keeps its place while a still masked pixel sits beside it, so the
-  animating parts ride on the still part around them. It is a walked reach (`AutoMaskEstablishReach`,
-  1–32 px) along the row in `PS_DilateH`, reading last frame's published mask and this frame's verdict and
-  motion, so a region the world has taken over flips whole and clears as usual. `AutoMaskEstablished`
-  opens the `Retention` category with the tick and hides the reach under it, off by default, by the same
-  rule as admission. **The isolation gate is
+  A pixel the mask already claims keeps its place while a claimed masked pixel sits beside it, so the
+  animating parts ride on the claimed part around them. It is a walked reach (`AutoMaskEstablishReach`,
+  1–32 px) on both axes in `PS_DilateH`, reading last frame's published mask and this frame's verdict,
+  so a region the world has taken over flips whole and clears as usual. Only the neighbour's **claim** is
+  asked, not its motion: requiring stillness there refused a mask pixel that flickers by a couple of
+  levels, which is the case the rule exists for. The neighbour is judged on **colour** (`AutoMaskHue`), not
+  the closing's `AutoMaskEdge`: a translucent bar darkens its own pixels as it drains, and its dither steps
+  50–80 levels, so the luma bound refused the dithered holes even with a claimed pixel one pixel away,
+  while the colour's share of its own brightness is what a darkening preserves. It is its own slider
+  because the closing asks where the element's contour is and this asks whether a neighbour is the same
+  element; it reads as a percentage of the chromaticity range. The published alpha is
+  claim-worthy (1.0) only where the verdict claimed the pixel or retention held it, and 0.5 where the
+  closing merely grew into it: without that split the growth seeds the hold and the hold seeds the growth,
+  walking the mask off the element a pixel a frame. `AutoMaskEstablished`
+  opens the `Retention` category with the tick and hides the reach and the colour bound under it, off by
+  default, by the same rule as admission. **The isolation gate is
   the term downstream:** a masked pixel is kept only while enough still pixels surround it, counted on the
   verdict rather than on colour, over its own isolation radius. It is the only thing that removes a pixel
   the verdict claimed, so it ships off too.
@@ -147,7 +160,8 @@ adds the same frame back. See `docs/performance.md` §10.
   by what the value means: the duration settings (`AutoMaskRise`, `AutoMaskFall`, `AutoMaskForget`,
   `AutoMaskMoveMemory`, and the compute path's `AutoMaskDrift`) use `__UNIFORM_DRAG_FLOAT1`; a share uses
   the typed field `__UNIFORM_INPUT_FLOAT1` (`AutoMaskDensity`, which is `ui_step = 1.0` so it stays whole);
-  everything else is a slider. See `docs/editing-conventions.md`.
+  a percentage swept against the overlay (`AutoMaskHue`, in percent) is a drag too, since a stepped track
+  is awkward to sweep; everything else is a slider. See `docs/editing-conventions.md`.
 - ReShade can only hide a whole **category** of settings at a time, via `ui_category_toggle` on the
   boolean that *opens* it, and it never hides that boolean itself. So a gated setting belongs in its own
   category with the gate first — never inside `AutoMask`, where unticking would hide every other slider.
@@ -248,6 +262,16 @@ adds the same frame back. See `docs/performance.md` §10.
   weighted gate would keep *more* of, and it comes from the comparison crediting scenery that drifts too
   slowly to change a pixel between two frames — sub-resolution drift, not a forgiving deadband. The same
   finding closed §5.5.2, which would charge exactly those bit-still pixels faster, so both halves are shut.
+- The **provenance view says why a pixel is masked, not just that it is.** `UIDebugProvenance`, a
+  checkbox beside the other diagnostics views, draws four flat colours: green where the verdict claims the
+  pixel, magenta where retention holds it, blue where only the grow radius reached it, and nothing where
+  the mask does not cover it. Three hues far apart, because green against yellow was too hard to
+  separate at a glance. It exists because the **confidence view reads the accumulator, which is
+  upstream of retention** — a retained pixel shows black there, so a hole in an element looked like no
+  evidence when it was a hold. It owns no pass, target or definition: green is the accumulator value the
+  tint already fetched, and magenta against blue is the published alpha `PS_Restore` already fetches,
+  split at the 0.75 retention seeds on. Read it whenever a region expected to be held is not, or one
+  expected to clear lingers. See `docs/performance_diagnostics.md` §6.
 - The **step readout is a second corner marker, not a view.** `AutoMask_Restore` draws the committed
   auto-detected step as a seven-segment numeral in the bottom-right, read from the 1×1 `texAutoStep.r` the
   walk commits. It is guarded by `AutoMaskCompute` *and* `AutoMaskAutoStep`, so the pixel path and the
@@ -351,6 +375,14 @@ Nothing here is automatically testable, so verification is a review pass plus an
 - **Real end-to-end testing means loading both techniques in ReShade in a game**, which an agent cannot
   do. State that clearly instead of claiming the change is verified, and name the scenarios that need
   eyes on them — `docs/verification.md` lists them per feature.
+- **A screenshot a user offers is a Steam screenshot, not a repo file.** The overlay cannot capture
+  anything itself, so the evidence for a change in a real game arrives through Steam's store, at
+  `...\Steam\userdata\<account>\760\remote\<app>\screenshots\` on Windows and the same tree below `/mnt/c/`
+  under WSL. `760` is the screenshot store and `<app>` names the game; the filenames are timestamps, so the
+  latest sorts last. **This machine's concrete path is in `AGENTS.local.md`**, kept out of version control
+  because it carries a personal account id — read it there. Read the image file directly, do not ask the
+  user to paste it, and prefer the mask or diagnostics views, since a plain frame cannot show what the mask
+  decided.
 
 ## What this shader cannot do
 
@@ -363,7 +395,8 @@ These are inherent to the signal rather than tuning problems, and they belong in
   still pixel is then claimed, including world that never moved (`docs/ui-isolation-options.md` §5.10).
 - Scenery that drifts too slowly to change a pixel between two frames is credited as interface, in the
   dim regions where the same movement changes a level least.
-- Something animating in a stopped scene is given up.
+- Something animating in a stopped scene is given up once it outlasts `AutoMaskForget`, which the bridge
+  fills even there; a brief burst is held.
 - Bloom can still find an edge at the HUD contour.
 - A HUD that flickers without moving is given up by the drift channel.
 - HUD that animates more than briefly needs the hold to bridge it, which makes `AutoMaskForget` the most
