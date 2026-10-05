@@ -103,13 +103,13 @@ The filter below ships off, so the mask is unchanged out of the box.
 ### Retention
 
 Holds the parts of an element that animate — a health or stamina bar refilling, a spinner, a scrolling
-list — while the protected part of the element around them keeps the mask. It ships off, so the mask is
-unchanged out of the box.
+list — while the protected part of the element around them keeps the mask, and fills a hole the mask
+surrounds. It ships off, so the mask is unchanged out of the box.
 
 | Setting | What it does |
 | --- | --- |
-| **Keep an already-claimed pixel through a move** | On, a pixel already in the mask keeps its place through a change while a protected pixel sits beside it. The neighbour only has to be protected, not perfectly still, so one that still flickers a little can vouch. A region the world has taken over still clears as usual, since every pixel there leaves at once and there is nothing to rest on. |
-| **Retention reach in pixels** | How far a protected pixel can vouch for a changed one, left and right and up and down. Raise it if a wide animating band still drops out; lower it if a revealed region lingers. Shown only while the switch above is on. |
+| **Keep an already-claimed pixel through a move** | On, a pixel already in the mask keeps its place through a change while a protected pixel sits beside it, and a pixel with protected pixels of the same element on both sides of a line is filled in. The neighbour only has to be protected, not perfectly still, so one that still flickers a little can vouch. A region the world has taken over still clears as usual, since every pixel there leaves at once and there is nothing to rest on. |
+| **Retention reach in pixels** | How far a protected pixel can vouch for a changed one, left and right and up and down, and how far the mask looks for claim on the other side of a hole. Raise it if a wide animating band still drops out; lower it if a revealed region lingers. Shown only while the switch above is on. |
 | **Colour difference counted as a different element (percent)** | How much a neighbour's colour may differ, ignoring brightness, and still be treated as the same element. A see-through bar darkens its own pixels without changing their hue, so raising this holds its dithered parts; too high and a hold can rest across a genuine element boundary. Shown only while the switch above is on. |
 
 ### Anti-bloom
@@ -198,8 +198,9 @@ time:
   before a still pixel starts decaying out of the mask**, or turn on **Keep an already-claimed pixel
   through a move** so the animating parts are held by the protected part of the element around them.
 - **An animating part wider than twice the retention reach may still drop out.** Retention holds a
-  changed pixel only while a protected pixel is close enough to vouch for it, so a very wide moving
-  band is left to the move memory and the fall timing. Raise **Retention reach in pixels** for one.
+  changed pixel only while a protected pixel is close enough to vouch for it, or when protected pixels of
+  the same element sit on both sides within the reach, so a moving band or hole wider than twice the reach
+  is left to the move memory and the fall timing. Raise **Retention reach in pixels** for one.
 - **A player character tethered to the camera in third-person games.** Running forward, the camera moves
   with you, so your character's back stays locked at the same screen position — identical to a HUD
   element as far as the comparison can tell.

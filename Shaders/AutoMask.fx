@@ -138,6 +138,11 @@ uniform float AutoMaskMotion <
 //The isolation gate's line test: a line through a pixel must hold more than half its length, and the
 //smallest window is 3 across, so 3 is its whole length and a two-pixel cluster still reads as a speck.
 #define AUTOMASK_AXIS_MIN 3.0
+//The alpha a pixel the closing merely grew into publishes, in the history's 8-bit alpha. It must sit
+//above the 0.5 every reader thresholds at and at or below the 0.75 the fringe door seeds a hold on, and
+//on a whole step of 255 so no rounding moves it: 0.5 is 127.5 and can round below its own line. 0.6 is
+//153/255 exactly, 38 levels clear of both.
+#define AUTOMASK_ALPHA_GROWTH 0.6
 //Admission's seed rate: a pixel with no claimed neighbour earns this share of the usual rise, so a
 //region starts only from a pixel that holds still twice as long. Named so both accumulators halve alike.
 #define AUTOMASK_SEED_SHARE 0.5
@@ -260,17 +265,18 @@ uniform float AutoMaskIsolation <
 > = 1.0;
 
 //Retention, the mirror of admission: a pixel the mask already claims keeps its place through a change
-//while a claimed masked pixel sits beside it. It opens its own category so the settings below hide with it.
+//while a claimed masked pixel sits beside it, and a hole the mask surrounds along a line is filled. It
+//opens its own category so the settings below hide with it.
 uniform bool AutoMaskEstablished <
 	__UNIFORM_SLIDER_BOOL1
 	ui_label = "Keep an already-claimed pixel through a move";
-	ui_tooltip = "On, a pixel the mask already claims keeps its place through a change while a protected pixel sits beside it.\nHolds the animating parts of a bar or a spinner, whose protected neighbours outlast the animation\nA region the world has taken over clears as usual: its pixels leave together, leaving nothing to rest on\nOff, a changed pixel is dropped and regrown only through the move memory";
+	ui_tooltip = "On, a pixel keeps its place through a change while a protected pixel sits beside it, and a hole the mask surrounds along a line is filled.\nHolds the animating parts of a bar or a spinner, whose protected neighbours outlast the animation\nA region the world has taken over clears as usual: its pixels leave together, leaving nothing to rest on\nOff, a changed pixel is dropped and regrown only through the move memory";
 	ui_category = "Retention";
 	ui_category_toggle = true;
 > = false;
 
-//How far retention walks for a claimed masked neighbour; a wider changed part falls back to the move
-//memory. Its own reach, independent of the grow and isolation radii.
+//How far retention walks for a claimed masked neighbour, and for the far side of a hole it fills. A
+//changed part, or hole, wider than twice this falls back to the move memory.
 uniform float AutoMaskEstablishReach <
 	__UNIFORM_SLIDER_FLOAT1
 	ui_label = "Retention reach in pixels";
@@ -788,6 +794,10 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//The loop's own centre step contributes only what the two taps above already gave: at zero offset
 	//the luma is the centre's own, so the edge test passes, and the neighbour is the centre verdict.
 	float nearby = step(0.5, centre.r);
+	//Retention's row pre-test rides the closing's own +-1 taps, which it takes for the mask anyway: a
+	//fill must be beside a claim, and the row's two sides are in hand here for free. The column's are
+	//not, so they are read only where the row cannot open the walk.
+	float rowNear = 0.0;
 	//A tap past both radii feeds neither term, so the loop spans only the larger radius.
 	float span = min(max(r, reach), AUTOMASK_DILATE_MAX);
 
@@ -804,47 +814,73 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 			keep = AutoMaskEdgeKeep(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb), lumaCentre, true);
 		float neighbour = tex2D(AutoAccumB, uv).r;
 		//The count is the verdict, unbounded by luma: a contour inside a HUD must not cost it support.
-		nearby += abs(float(i)) <= reach ? step(0.5, neighbour) : 0.0;
+		float verdict = step(0.5, neighbour);
+		nearby += abs(float(i)) <= reach ? verdict : 0.0;
+		//Retention's row witness, off the tap already in hand: its two sides sit at i = +-1 and need no
+		//sample of their own. It is two opcodes a tap, so it stays unconditional: a branch to skip it in a
+		//retention-off build costs a predicate and an `if_nz` to save a fused `max`, and measures dearer
+		//than the work it drops. The column is not on this axis, so it is read in the block below.
+		rowNear = max(rowNear, abs(float(i)) <= 1.0 ? verdict : 0.0);
 		mask = max(mask, neighbour * keep);
 	}
-	//Retention: a pixel the mask claimed last frame keeps its place while a claimed pixel this frame
-	//sits beside it on either axis; no stillness is asked of that neighbour, so a mask pixel that
-	//flickers still vouches. A hold is marked claim-worthy in .b, so next frame it can hold in turn,
-	//while a pixel the closing grew into the world cannot: else the growth seeds the hold and back.
+	//Retention: a pixel the mask already claims keeps its place while a claimed pixel this frame
+	//sits beside it on either axis; a pixel the mask surrounds on an axis is held too, even though
+	//its own colour never claimed it. Enclosure asks both sides, so the rule fills a hole and cannot
+	//extend the mask past its own edge: a hold is claim-worthy in .b, the closing's growth is not.
 	[branch]
-	if (AutoMaskEstablished){
-		//The checkbox's branch holds the history tap and the mask test, so neither is read while it is off.
+	if (AutoMaskEstablished && mask < 0.5){
+		//A pixel that itself carried the mask last frame is held with a claim on one side -- the fringe
+		//of a moving part. Its own history tap answers the fringe door alone, and a pixel it opens needs
+		//no rim read: the closing loop has already paid the row, and the column is read only where both
+		//that and the history left the walk shut.
+		bool own = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).a > 0.75;
+		bool near = rowNear > 0.5;
 		[branch]
-		if (mask < 0.5 && tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).a > 0.75){
+		if (!own && !near)
+			near = tex2Dlod(AutoAccumB, float4(texcoord + float2(0.0, texel.y), 0.0, 0.0)).r > 0.5
+			    || tex2Dlod(AutoAccumB, float4(texcoord - float2(0.0, texel.y), 0.0, 0.0)).r > 0.5;
+		float rest = 0.0;
+		[branch]
+		if (own || near){
 			//One pixel wide at least, so retention cannot silently switch off; integral, since a
-			//fractional bound would just round.
+			//fractional bound would just round. Read inside the walk, so a pixel that opens neither
+			//door pays nothing for it.
 			int retReach = int(max(floor(AutoMaskEstablishReach + 0.5), 1.0));
-			float rest = 0.0;
 			[loop]
 			for (int d = 0; d < 2; d++){
 				float2 dir = (d == 0) ? float2(texel.x, 0.0) : float2(0.0, texel.y);
+				float pos = 0.0;
+				float neg = 0.0;
+				//Walked outward from the centre so a hole the mask surrounds on both sides -- the case
+				//the fill exists for, its claim a pixel or two away -- breaks at the first step rather
+				//than after the whole reach. The sides resolve independently, so a fringe hold stops
+				//once either is met.
 				[loop]
-				for (int j = -retReach; j <= retReach; j++){
-					if (j == 0)
-						continue;
-					float2 uvN = texcoord + dir * float(j);
-					float4 nb = tex2Dlod(AutoAccumB, float4(uvN, 0.0, 0.0));
+				for (int k = 1; k <= retReach; k++){
+					float2 uvP = texcoord + dir * float(k);
+					float2 uvN = texcoord - dir * float(k);
 					//The same element, judged on hue rather than the closing's luma step: a translucent
 					//bar darkens its own pixels without shifting their hue, so the luma step refuses the
-					//dithered holes this holds.
-					float3 rgbN = tex2Dlod(ReShade::BackBuffer, float4(uvN, 0.0, 0.0)).rgb;
-					if (nb.r > 0.5 && AutoMaskHueStep(rgbN, rgbCentre) <= AutoMaskHue){
-						rest = 1.0;
+					//dithered holes this holds. The frame is fetched only where the tap carries a claim
+					//and its side is still open: otherwise the hue test cannot pass.
+					if (pos < 0.5 && tex2Dlod(AutoAccumB, float4(uvP, 0.0, 0.0)).r > 0.5)
+						pos = step(AutoMaskHueStep(tex2Dlod(ReShade::BackBuffer, float4(uvP, 0.0, 0.0)).rgb, rgbCentre), AutoMaskHue);
+					if (neg < 0.5 && tex2Dlod(AutoAccumB, float4(uvN, 0.0, 0.0)).r > 0.5)
+						neg = step(AutoMaskHueStep(tex2Dlod(ReShade::BackBuffer, float4(uvN, 0.0, 0.0)).rgb, rgbCentre), AutoMaskHue);
+					//Both sides satisfy the fill; either side satisfies the fringe hold a pixel's own
+					//history opens.
+					if ((pos > 0.5 && neg > 0.5) || (own && (pos > 0.5 || neg > 0.5)))
 						break;
-					}
 				}
-				if (rest > 0.5)
+				if ((pos > 0.5 && neg > 0.5) || (own && (pos > 0.5 || neg > 0.5))){
+					rest = 1.0;
 					break;
+				}
 			}
-			if (rest > 0.5){
-				mask = 1.0;
-				claimed = 1.0;	//A hold is a claim: next frame it may hold, and it rides the alpha above 0.75
-			}
+		}
+		if (rest > 0.5){
+			mask = 1.0;
+			claimed = 1.0;	//A hold is a claim: next frame it may hold, and it rides the alpha above 0.75
 		}
 	}
 	//.b is the centre's own verdict, which the vertical pass needs to count a column or a diagonal:
@@ -921,8 +957,8 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	}
 
 	//Next frame's history: the frame drawn over, with the settled mask in the alpha the restore reads.
-	//With retention on, 1.0 means claim-worthy (verdict or a hold) and 0.5 a pixel the closing merely
-	//grew into, so growth cannot seed a hold; both clear the 0.5 readers, so the drawn mask is unchanged.
+	//With retention on, 1.0 means claim-worthy (verdict or a hold) and AUTOMASK_ALPHA_GROWTH a pixel the
+	//closing merely grew into, so growth cannot seed a hold.
 	#if AutoMaskDepthMotion == 1
 		//This frame's depth, for the next frame's comparison. A frame with no depth bound stores the
 		//depth buffer's own constant, so comparing it against itself next frame is no change.
@@ -931,7 +967,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	float3 frame = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	//centre.b is the horizontal pass's claim flag: the verdict, or a retention hold it raised.
 	float alpha = AutoMaskEstablished
-		? (mask > 0.5 ? (centre.b > 0.5 ? 1.0 : 0.5) : 0.0)
+		? (mask > 0.5 ? (centre.b > 0.5 ? 1.0 : AUTOMASK_ALPHA_GROWTH) : 0.0)
 		: mask;
 	return float4(frame, alpha);
 }
@@ -984,7 +1020,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	//Provenance view: why a masked pixel is in the mask, in three hues far enough apart to tell at a
 	//glance: green the verdict claims it, magenta retention holds it, blue only the grow radius reached
 	//it, plain where the mask does not. Green against yellow was too hard to separate. The verdict is the
-	//accumulator's; the rest of the mask is told apart by the published alpha, 1.0 claim and 0.5 growth.
+	//accumulator's; the rest of the mask is told apart by the published alpha, 1.0 claim and 0.6 growth.
 	uniform bool UIDebugProvenance <
 		__UNIFORM_SLIDER_BOOL1
 		ui_label = "Diagnostics: provenance view";
@@ -1066,7 +1102,7 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		//Provenance view: green where the verdict claims the pixel, magenta where retention holds it, blue
 		//where only the grow radius reached it, nothing where the mask does not. Three hues far apart so
 		//they separate at a glance. The verdict is the accumulator's; the rest of the mask is told apart by
-		//the published alpha, 1.0 a claim and 0.5 the closing's growth.
+		//the published alpha, 1.0 a claim and 0.6 the closing's growth.
 		if (!UIDebugMotion && UIDebugProvenance){
 			float inMask = step(0.5, stored.a);
 			float held = (AutoMaskEstablished && step(0.75, stored.a) > 0.5) ? 1.0 : 0.0;

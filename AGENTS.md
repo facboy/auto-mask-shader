@@ -104,9 +104,15 @@ changing the verdict, the hold, the move memory, the clip exclusion or the accum
   pixel the mask already carries is still re-judged on its own colour alone, so an element whose parts
   animate — a refilling bar, a spinner — loses exactly those parts once the animation outlasts the hold.
   A pixel the mask already claims keeps its place while a claimed masked pixel sits beside it, so the
-  animating parts ride on the claimed part around them. It is a walked reach (`AutoMaskEstablishReach`,
-  1–32 px) on both axes in `PS_DilateH`, reading last frame's published mask and this frame's verdict,
-  so a region the world has taken over flips whole and clears as usual. Only the neighbour's **claim** is
+  animating parts ride on the claimed part around them. It has two doors, both a walked reach
+  (`AutoMaskEstablishReach`, 1–32 px) on both axes in `PS_DilateH`, reading last frame's published mask and
+  this frame's verdict, so a region the world has taken over flips whole and clears as usual. A pixel the
+  mask **surrounds** on an axis — a claimed same-element pixel within the reach on both sides of the row or
+  the column — is held though its own colour never claimed it; that door fills the hole an element's own
+  animation punched in its middle, whose pixels never claimed in their own right. A pixel that carried the
+  mask last frame is still held with claim on **one** side, the fringe behaviour. The both-sides door is
+  what bounds it: an element's own edge has claim on one side only, so with nothing of its own the pixel is
+  not held and the mask cannot creep past the element. Only the neighbour's **claim** is
   asked, not its motion: requiring stillness there refused a mask pixel that flickers by a couple of
   levels, which is the case the rule exists for. The neighbour is judged on **colour** (`AutoMaskHue`), not
   the closing's `AutoMaskEdge`: a translucent bar darkens its own pixels as it drains, and its dither steps
@@ -114,9 +120,13 @@ changing the verdict, the hold, the move memory, the clip exclusion or the accum
   while the colour's share of its own brightness is what a darkening preserves. It is its own slider
   because the closing asks where the element's contour is and this asks whether a neighbour is the same
   element; it reads as a percentage of the chromaticity range. The published alpha is
-  claim-worthy (1.0) only where the verdict claimed the pixel or retention held it, and 0.5 where the
-  closing merely grew into it: without that split the growth seeds the hold and the hold seeds the growth,
-  walking the mask off the element a pixel a frame. `AutoMaskEstablished`
+  claim-worthy (1.0) only where the verdict claimed the pixel or retention held it, and `AUTOMASK_ALPHA_GROWTH`
+  (0.6) where the closing merely grew into it: without that split the growth seeds the hold and the hold
+  seeds the growth, walking the mask off the element a pixel a frame. The growth byte is **squeezed from
+  both sides** — it must clear the 0.5 every reader thresholds at and stay at or below the 0.75 the fringe
+  door seeds on, so it belongs in bytes 128–191 — and must land on a whole step of 255: at the 0.5 line
+  `127.5` truncates to `127/255 = 0.498` and the readers drop the pixel. 0.6 is `153/255` exactly, mid-window.
+  `AutoMaskEstablished`
   opens the `Retention` category with the tick and hides the reach and the colour bound under it, off by
   default, by the same rule as admission. **The isolation gate is
   the term downstream:** a masked pixel is kept only while enough still pixels surround it, counted on the

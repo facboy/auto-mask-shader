@@ -148,7 +148,7 @@ ways a pixel enters the mask, off values `PS_Restore` already holds:
 
 **It reads the channels already in hand, so it owns no pass, target or definition and adds no tap.** Green
 is the accumulator value the tint already fetched; magenta and blue are the published alpha `PS_Restore`
-already fetches for the restore, split at the 0.75 the retention seed uses — 1.0 is claim-worthy, 0.5 is
+already fetches for the restore, split at the 0.75 the retention seed uses — 1.0 is claim-worthy, 0.6 is
 growth-only. With retention off the alpha is the mask alone, so no pixel reads magenta. The three hues are
 far apart on purpose: green against yellow was too close to separate at a glance. It is a fourth view
 beside the motion, confidence and normals views, so it is a `UIDebugProvenance` checkbox and not a slider or

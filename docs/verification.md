@@ -195,8 +195,11 @@ looking at is current.
   branch is compiled in either way and the hashes move with it; what must be identical is the **output** —
   with the box off the branch is skipped and the mask is exactly the pre-change one, which is the
   property to re-read off-GPU as the mask, not as the bytecode. On: the animating part must stay in the
-  mask while a claimed pixel of the element sits within the reach, forming on without the two-second
-  blank the move memory would otherwise leave. Only the neighbour's **claim** is asked, not its motion,
+  mask while a claimed pixel of the element sits within the reach on either side of it, forming on without
+  the two-second blank the move memory would otherwise leave, and a hole the mask surrounds on the row or
+  column must fill even though its own colour never claimed it — that is the case a bar full of temporal
+  dither presents, a fixed subset of its pixels that never becomes still. Only the neighbour's **claim** is
+  asked, not its motion,
   so a mask pixel that flickers by a couple of levels still vouches — a stillness test would refuse it.
   It is bounded on **chromaticity** (`AutoMaskHue`, a percentage), not the closing's `AutoMaskEdge`: a
   translucent bar darkens its own pixels as it drains, its dither steps 50–80 levels, so the luma bound
@@ -209,17 +212,21 @@ looking at is current.
   reach or the neighbour test is what to look at. **Read it off the mask view, not the confidence view:
   the confidence view reads the accumulator, before retention runs, so a retained pixel still shows
   black there** — retention edits the closing's mask, which only the mask view and the final picture see.
-  Its bound is the reach: a changed part wider than about `2 × AutoMaskEstablishReach` pixels has no claimed
-  neighbour to rest on and falls back to the memory, so a full-width moving band is the expected non-fix.
+  Its bound is the reach: a changed part wider than about `2 × AutoMaskEstablishReach` pixels, or a hole
+  with no claimed pixel inside the reach on the far side, falls back to the memory, so a full-width moving
+  band is the expected non-fix.
   The reach is a live slider in its own `Retention` category, so a bar that still drops out is widened
   rather than recompiled. **The failure to watch for is growth across the element's edge.** Retention holds
   on both axes, and a held pixel rides the pass the vertical closing grows, so the thing that must not
   happen is the mask walking outwards: point it at a horizontal bar over dim world and the mask must stay
   on the element, not creep a band into the world below it a pixel a frame as the reach is raised. The
-  clamp on it is the **claim**: if the closing's own one-pixel growth counted as a claim it would seed a
-  hold, the hold would seed the next growth, and the two would feed each other. The published alpha
-  therefore carries 1.0 for a verdict-claimed or retention-held pixel and 0.5 for one the closing merely
-  grew into, both above the 0.5 the readers threshold. Read off the mask view: raising
+  clamp on the one-sided door is the **claim**: if the closing's own one-pixel growth counted as a claim it
+  would seed a hold, the hold would seed the next growth, and the two would feed each other. The published
+  alpha therefore carries 1.0 for a verdict-claimed or retention-held pixel and 0.6 for one the closing
+  merely grew into, both above the 0.5 the readers threshold — 0.6 rather than 0.5 because 0.5 is the
+  readers' own line and is not representable in the 8-bit alpha, so the store could drop the growth from the
+  mask. The both-sides door needs no such alpha: a pixel at the element's edge has claim on one side only,
+  so it stays out. Read off the mask view: raising
   **Retention reach in pixels** must widen the hold along the element and never push its edge outward.
 - **The provenance view, `UIDebugProvenance`.** It draws why each masked pixel is masked, off the alpha
   `PS_DilateV` already publishes: **green** verdict-claimed, **magenta** retention-held, **blue**
@@ -229,7 +236,10 @@ looking at is current.
   Use it on the case a hold is being judged for — a bar whose parts animate — to see whether the dropped
   pixels are green (the verdict never lost them), magenta (retention kept them) or blue (only the grow
   radius reached them), which is the distinction the confidence view cannot make because it reads the
-  accumulator before retention runs.
+  accumulator before retention runs. **The alpha writes must stay clear of the 0.5 the readers threshold**:
+  the growth value is 0.6 precisely so that a pixel the closing grew into cannot round below the line
+  through the history's 8 bits and read as uncovered — the failure that shows as the whole closing-grown
+  ring going plain the moment retention is switched on, when it was blue with it off.
 - The drift channel's pair, both on the compute path: pan slowly across otherwise still scenery — a
   sky, a distant backdrop — and the backdrop must stay out of the mask while a HUD in the same frame
   stays in, which the overlay's motion view is where to watch, since the short comparison alone shows

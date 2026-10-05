@@ -173,17 +173,23 @@ memory then keeps them out for its whole duration. The premise is screen-wide, s
 knows the changed pixels are a minority inside a still element.
 
 Retention is the mirror of admission: a pixel **the mask already claims** keeps its place while a claimed
-masked pixel sits beside it, so an element's animating parts ride on the claimed part around them. The
-claim is last frame's published mask read from `texAutoHistory`'s alpha; the neighbour is a walked reach
-on **both axes** — the row and the column — reading this frame's verdict channel in `texAutoAccumB`,
-bounded by its own colour step so a closed region cannot rest on a different element that happens to sit
-within the reach. **Only the neighbour's claim is asked, not its motion**: a mask pixel that flickers by a
-couple of levels — dither, temporal anti-aliasing, alpha bleed — fails a stillness test while still being
-mask, and a patch of such pixels then has nothing to rest on. Retention can
-only keep a pixel last frame's mask already carried, so it never newly claims one. A pixel with neither
-the claim nor a claimed neighbour is not retained, which is what leaves the rule behaving after the
-element is gone: a region the world has taken over flips whole, so no claimed pixel remains inside it, the
-reach finds nothing to rest on, and the region clears at the fall rate as it does without retention.
+masked pixel sits beside it, so an element's animating parts ride on the claimed part around them. It has
+two doors, and the reach below is walked on **both axes** — the row and the column — reading this frame's
+verdict channel in `texAutoAccumB`, bounded by its own colour step so a closed region cannot rest on a
+different element that happens to sit within the reach. A pixel the mask **surrounds** on an axis — a
+claimed same-element pixel within the reach on *both* sides of the row or of the column — is held even
+though its own colour never claimed it: this is the door that fills a hole an element's own animation
+punched in its middle, and those pixels are exactly the ones whose own colour never became still, so the
+one-sided door cannot reach them. A pixel that **itself** carried the mask last frame is held with a
+claimed same-element pixel on *one* side: that is the fringe of a moving part holding its place,
+the one-sided hold. **Only the neighbour's claim is asked, not its motion**: a mask pixel
+that flickers by a couple of levels — dither, temporal anti-aliasing, alpha bleed — fails a stillness test
+while still being mask, and a patch of such pixels then has nothing to rest on. **The both-sides door is
+what bounds the rule:** a pixel at the element's own edge has claim on one side only, so with nothing of
+its own it is not held, and the rule cannot extend the mask past the element it fills. A pixel with
+neither door open is not retained, which is what leaves the rule behaving after the element is gone: a
+region the world has taken over flips whole, so no claimed pixel remains inside it, the reach finds
+nothing to rest on, and the region clears at the fall rate as it does without retention.
 Retention therefore cannot extend how long a menu lingers — the case the move memory handles too bluntly —
 while it does hold a wide animating chunk, because the chunk is only ever a part of the element. In a
 stopped scene it still holds an element's animating part, since the element around it stays claimed; that
@@ -205,21 +211,34 @@ drag rather than a stepped track so the value sweeps easily.
 
 **The claim is narrower than the published mask, and that is what keeps the hold on the element.** The
 alpha publishes 1.0 only where the verdict claimed the pixel or retention held it; a pixel the closing
-merely **grew into** — the one-pixel spread its radius makes over an edge — publishes 0.5. Both are above
-the 0.5 the readers threshold, so the drawn mask, the restore and the anti-bloom are unchanged; only the
-retention seed distinguishes them. Without that split the closing's own growth seeds the hold, the hold
-rides the pass the vertical closing then grows, and each of the world's rows below a bar becomes the next
-bar in turn — a band that walks off the element a pixel a frame and widens with the reach. The horizontal
-pass marks a hold by raising `texAutoDilate`'s `.b`, which it writes back as the same 1.0, so a genuine
-hold is claim-worthy next frame while growth-only is not.
+merely **grew into** — the one-pixel spread its radius makes over an edge — publishes `AUTOMASK_ALPHA_GROWTH`
+(0.6). Only the retention doors distinguish the two; the drawn mask, the restore and the anti-bloom all read
+the same value. Without that split the closing's own growth seeds the one-sided hold, the
+hold rides the pass the vertical closing then grows, and each of the world's rows below a bar becomes the
+next bar in turn — a band that walks off the element a pixel a frame and widens with the reach. The
+horizontal pass marks a hold by raising `texAutoDilate`'s `.b`, which it writes back as the same 1.0, so a
+genuine hold is claim-worthy next frame while growth-only is not. The both-sides door is bounded by its own
+shape rather than by that alpha, so it needs no claim of the pixel's own and cannot extend the mask.
+
+**The growth value is squeezed from both sides.** The history is `RGBA8`, so the marker is a byte, and it is
+read against a threshold on each side. Every reader — the restore, the anti-bloom, the provenance view's
+`inMask` — thresholds at `step(0.5, ...)`, so the byte must be **at or above 0.5**. The fringe door seeds a
+hold on `> 0.75`, so it must stay **at or below 0.75**. That leaves bytes **128–191** (0.502–0.749), and the
+marker must also avoid either edge: `0.5 × 255 = 127.5` is not a whole byte, so at the line the store's
+rounding direction — not the mask — decides whether the pixel stays covered. That was the shipped bug: with
+retention off the alpha is the exact mask (0.0/1.0) and the closing's fill reads blue; with retention on
+every grown pixel published 0.5, the `RGBA8` store truncated it to `127/255 = 0.498`, and the readers
+dropped it, so the whole grown ring went plain. `0.6` is the round decimal that lands on a byte
+(`153/255`, exactly) in the middle of the window, 38 levels clear of the reader and 38 of the seed.
 
 The reach is a live slider (`AutoMaskEstablishReach`, 1–32 px), separate from the grow and isolation
-radii: it is how far a changed part may lie from the claimed part that vouches for it, and beyond it the
-pixel falls back to the move memory. It is floored at 1 so the feature cannot silently switch off, and it
-is a slider rather than a constant because it is the lever on the case it exists for — a wider animating
-band needs a wider reach. The checkbox `AutoMaskEstablished` opens the `Retention` category and hides the
-reach under it, off by default, by the rule admission and the isolation gate follow: the feature owns no
-pass, shader or target, taking its samples in the horizontal closing the mask already runs.
+radii: it is how far the claimed part that vouches for a pixel may lie, and how far the walk goes looking
+for claim on the far side. Beyond it the pixel falls back to the move memory. It is floored at 1 so the
+feature cannot silently switch off, and it is a slider rather than a constant because it is the lever on
+the case it exists for — a wider animating band or hole needs a wider reach. The checkbox
+`AutoMaskEstablished` opens the `Retention` category and hides the reach under it, off by default, by the
+rule admission and the isolation gate follow: the feature owns no pass, shader or target, taking its
+samples in the horizontal closing the mask already runs.
 
 ### The isolation gate, the spatial term that removes
 
