@@ -240,6 +240,16 @@ the case it exists for — a wider animating band or hole needs a wider reach. T
 rule admission and the isolation gate follow: the feature owns no pass, shader or target, taking its
 samples in the horizontal closing the mask already runs.
 
+**The column read is the one sample the closing loop cannot hand over, and a second checkbox skips it.**
+`PS_DilateH`'s loop gives the row its two sides for free, but the column is off that axis, so a pixel with
+no claim on its row and none of its own history pays two taps for the vertical rim. `AutoMaskColumnProbe`
+skips that read unless the pixel has a claim a couple of pixels out along its row — a cheap "inside an
+element" test, true through a wide element (whose dither's holes have row claims just past their rim) and
+false in open scenery. It ships off, so a hole whose only claims lie on its own column — a thin vertical or
+horizontal element, a gap between glyphs — is still held, which is the hold it would otherwise lose. Like
+the other spatial terms it owns no pass, target or shader, only two captures the closing loop already
+holds, so it is a checkbox rather than a definition: it elides nothing from any build.
+
 ### The isolation gate, the spatial term that removes
 
 The verdict carries no spatial term, so a still pixel with no still pixel near it is protected on the

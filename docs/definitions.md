@@ -169,6 +169,10 @@ here — `bank`, `gate`, `hold`, `motion` — both are listed under it.
   neighbour is a walked reach (`AutoMaskEstablishReach`) on both axes in `PS_DilateH`. A region the world
   has taken over flips whole and clears as usual, and a pixel the closing merely grew into is not
   claim-worthy, so a hold cannot feed the growth (`docs/core-model.md`).
+- **column probe** — `AutoMaskColumnProbe`: retention's column read is skipped unless the pixel has a claim
+  a couple of pixels out along its own row, a cheap "inside an element" test. It ships off because it drops
+  a hold whose only claims lie on the pixel's column — a thin vertical or horizontal element, a glyph gap —
+  and it owns no pass, target or shader, so it is a live checkbox rather than a fifth definition.
 
 ## The gate
 

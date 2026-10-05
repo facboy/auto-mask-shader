@@ -283,7 +283,7 @@ claimed masked pixel sits beside them, and to fill a hole the mask surrounds on 
 claim/growth split in `PS_DilateV`'s alpha write that keeps the hold in place. It is a live checkbox with a
 live reach (`AutoMaskEstablishReach`) and colour bound (`AutoMaskHue`), so none is a variant: the branch and
 the bounds are compiled into every variant and the walk's cost is a runtime question.
-`PS_DilateH` 53 → **161** on the pixel path and 56 → **165** with compute — the reach of 16 walked two ways
+`PS_DilateH` 53 → **166** on the pixel path and 56 → **170** with compute — the reach of 16 walked two ways
 from the centre, one predicate each, plus the two `tex2Dlod` taps a step. `PS_DilateV` 69 → **73**, or 77
 with the depth check: the alpha write and its claim test. The static rise is the unrolling the `[loop]`
 directive suppresses at run time, not code that runs: the walk is gated on the checkbox, on the pixel having
@@ -335,32 +335,32 @@ it — verdict-claimed and retention-held publish 1.0, closing-growth-only publi
 since 0.5 is not representable in the alpha's 8 bits and the store could land it under the line and drop
 the growth from the mask.
 
-**What the checkbox costs now, and the opening left.** The block runs only for a pixel the closing did not
+**What the checkbox costs now, and the column probe.** The block runs only for a pixel the closing did not
 mask, so on an offline UI scene at **Mask grow radius 3** it is entered on ~74% of the screen and adds ~3
 samples a pixel there — one `AutoHistory` tap, plus the two column `tex2Dlod` taps — against the closing's
 own 14 samples a pixel, about 20% more for that part of the frame. Two thirds of that is the **two column
 taps**: of the entered pixels only a minority have a claim within one pixel on the row, so most pay
 `rowNear` for nothing and then read the column, which their own history cannot open on either. The column is
 needed whenever the row is clear and the walk has no history to open on, but not against a dithering bar,
-whose holes usually have a claimed neighbour on the row. The `rowNear` capture itself is three opcodes in
-the closing loop's body (`ge`, `and`, `max`), and they sit there for **every** build, not only the retention
-one — but gating them costs a predicate and an `if_nz` a tap to save a fused `max`, which measures dearer
-than the work it drops (`PS_DilateH` 161 → 167 static, and more executed), so it stays unconditional. It is
-the §14 shape arrived at the opposite conclusion: here the branch is the dearer side. **The one candidate is measured and left:** the two
-column taps look like they could ride `PS_DilateV`'s own loop, which already samples `texAutoDilate` down the
-column — but that target carries the horizontal pass's *closed* mask, its count and its claim, not the raw
-verdict the walk tests, so the loop's taps cannot serve it; retention would have to bind `texAutoAccumB` in
-the vertical pass and take the taps anyway. And moving the block there lands it after the closing that
-currently grows a hold down the column, changing the mask. It relocates the free axis rather than removing
-it, so it is a redesign with no sample saved, and it waits for the case the column taps actually pay for.
-**A second candidate is to skip the column read unless a cheap test says the pixel is inside an element** —
-a row claim a couple of pixels out on the pixel's own row, true through a wide element and false in open
-scenery. It is left because it **narrows the opener**. The holds it drops resolve on the pixel's **column**:
-a hole in a thin vertical or horizontal element, a gap between glyphs — the column is the only axis with
-claims on both sides, and the row proxy cannot see it. A solid element's own dither is unaffected, since its
-holes have row claims inside the proxy's reach and never reach the column read. A sparse scattered pattern
-can also drop a **row**-resolved hold whose nearest row claim lies past the proxy's couple of pixels, which
-a HUD does not produce but the test does.
+whose holes usually have a claimed neighbour on the row. **`AutoMaskColumnProbe` gates that read** on a claim
+a couple of pixels out along the row — true through a wide element, false in open scenery — so the pixels
+with no row claim nearby skip the column. `rowNear` (the two sides the door asks for) and `rowFar` (the
+couple of pixels the probe asks about) are both captured off the closing loop's own taps, so the probe adds
+one vectorised `ge`/`and`/`max` a tap and no sample; the two captures stay **unconditional** because gating
+them costs a predicate and an `if_nz` a tap to save a fused `max`, which measures dearer than the work it
+drops (`PS_DilateH` 161 → 167 static, and more executed) — the §14 shape arrived at the opposite conclusion,
+where the branch is the dearer side. The probe ships **off**, so the block's samples and the mask are
+unchanged by default; on, it drops two thirds of the residual but loses a hold whose only claims lie on the
+pixel's column (a thin vertical or horizontal element, a gap between glyphs), which is why it is a checkbox
+and not the default. A sparse scattered pattern can also drop a **row**-resolved hold whose nearest row
+claim lies past the probe's couple of pixels, which a HUD does not produce but the test does.
+
+**The one redesign considered and left:** the two column taps look like they could ride `PS_DilateV`'s own
+loop, which already samples `texAutoDilate` down the column — but that target carries the horizontal pass's
+*closed* mask, its count and its claim, not the raw verdict the walk tests, so the loop's taps cannot serve
+it; retention would have to bind `texAutoAccumB` in the vertical pass and take the taps anyway. And moving
+the block there lands it after the closing that currently grows a hold down the column, changing the mask. It
+relocates the free axis rather than removing it, so it is a redesign with no sample saved.
 
 ## 16. Openings left
 
