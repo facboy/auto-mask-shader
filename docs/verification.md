@@ -513,3 +513,13 @@ looking at is current.
   a bloom pass downstream, and the restore puts the real pixels back, so the final picture must be
   identical with the pass compiled in or out — the toggle changes what a downstream pass sees, not what
   the user gets. A picture that differs with the switch off is the restore having lost its source.
+
+## Screenshot evidence from a game
+
+The overlay cannot capture anything itself, so the evidence for a change in a real game arrives as a
+Steam screenshot. Steam stores one per game under the account's `userdata` folder, at
+`...\Steam\userdata\<account>\760\remote\<app>\screenshots\` on Windows and the same tree below `/mnt/c/`
+under WSL: `760` is the screenshot store, `<app>` names the game, and the filenames are timestamps, so the
+newest sorts last. Read the image file directly rather than asking for a paste, and prefer the mask or
+the diagnostics views, since a plain frame cannot show what the mask decided. This machine's concrete
+path is in `AGENTS.local.md`, kept out of version control because it carries a personal account id.
