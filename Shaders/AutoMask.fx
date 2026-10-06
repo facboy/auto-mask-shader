@@ -1217,9 +1217,9 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 
 		#if AutoMaskCompute == 1
 			//Bottom-right readouts, each numeral on a darkened box. Both use the same per-digit cell, so
-			//the step digit and each level digit sit on one grid, three cells wide for the levels and one
-			//for the step. The cell is the step readout's old box: one digit's own aspect, or a seven-
-			//segment numeral smears, and a numeral narrower than its cell so neighbours never meet.
+			//the step digit and each level digit sit on one grid: three cells wide for the levels, one
+			//for the step. A cell is one digit's own aspect, since a seven-segment numeral smears in a
+			//box of any other shape, and the numeral inside it is narrower still so neighbours never meet.
 			float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
 			float2 cellMin = 1.0 - cellSize;
 			if (AutoMaskAutoStep && all(texcoord > cellMin)){
@@ -1230,9 +1230,8 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 			}
 			#if AutoMaskDiagnostics == 1
 				//Levels: darkest on top, lightest below, three cells each, in the block left of the step
-				//box. Both pairs are already measured, so the toggle picks which is drawn rather than
-				//costing a recompile. The block's right edge is the frame's, so its last column stands
-				//directly above the step cell rather than a cell short of it.
+				//box. Both pairs are measured every frame, so the toggle only picks which is drawn. The
+				//block's right edge is the frame's, so its last column stands directly above the step cell.
 				float2 levelMin = cellMin - float2(2.0 * cellSize.x, 2.0 * cellSize.y);
 				if (all(texcoord > levelMin) && texcoord.x < 1.0 && texcoord.y < cellMin.y){
 					float4 level = tex2D(AutoLevel, float2(0.5, 0.0));
@@ -1243,8 +1242,8 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 					uint shown = uint(cell.y < 1.0 ? darkest : lightest);
 					uint hundreds = shown / 100u;
 					uint tens = (shown - hundreds * 100u) / 10u;
-					//The digit is picked by which cell the pixel is in. Thresholds on the block-wide position
-					//would overlap, drawing two numerals in one cell.
+					//The digit comes from the cell the pixel is in: a threshold on the block-wide position
+					//matches two cells at once and draws two numerals in one.
 					uint slot = uint(cell.x);
 					int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
 					color = lerp(color, float3(0.0, 0.0, 0.0), 0.8);

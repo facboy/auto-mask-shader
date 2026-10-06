@@ -168,10 +168,9 @@ The clip exclusion tests the rails 0 and 255: a pixel pinned at all 0 or all 255
 still and earns no protection (`docs/core-model.md`). Whether a game's own black and white sit on those
 rails was drawn nowhere — the failure was silent, a region the mask refused with nothing to say why — so
 the bottom-right corner now stacks two three-digit readings, **darkest on top, lightest below**, in whole
-levels out of 255, in a three-cell block whose right edge is flush with the frame's, so its last column
-stands directly above the step cell. Both are the per-pixel `min(r, g, b)` / `max(r, g, b)`
-the clip test itself speaks in, taken over the frame (`CS_Accum`), and they lead the mask by one frame
-exactly as the step and the corner marker do.
+levels out of 255, in a three-cell block flush with the frame's right edge. Both are the per-pixel
+`min(r, g, b)` / `max(r, g, b)` the clip test itself speaks in, taken over the frame (`CS_Accum`), and
+they lead the mask by one frame exactly as the step and the corner marker do.
 
 **Both pairs are measured, and a checkbox picks which is drawn**, so whole-frame against outside-mask can
 be compared without a recompile: the whole-frame pair is the quantity the clip test acts on, and the
@@ -190,7 +189,7 @@ nothing new. What it costs is the compute paths' `PS_Restore`: 119 → 236 slots
 texel being that one fetch. The digit glyph is shared with the step readout (`AutoMaskDigit`, extended to
 0–9), drawn once per cell on the same grid and inset so neighbouring numerals keep a gutter. The three
 level cells and the step box are one cell size, 25.6 by 42.7 px at 1440p, which is one digit's own aspect,
-and the block's right edge is the frame's, so it does not sit a cell short of the step digit beside it.
+and the block's right edge is the frame's, so the last level column stands directly above the step cell.
 The reading is an instrument and not a knob: it changes no verdict, so the mask and the final picture must
 be identical with it drawn and not.
 

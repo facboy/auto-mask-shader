@@ -147,11 +147,12 @@ With **Use Compute Shaders** on, the bottom-right corner can show two things, ea
 - With **Auto-detect RGB step** on, one digit: the RGB step the measurement has settled on, from 1 to 8.
   Higher means the shader is currently forgiving more small movement as noise.
 - A stacked pair of three-digit numbers, in a block whose right edge lines up with the step digit's,
-  **darkest on top, lightest below** — the frame's own darkest and lightest colours, in steps out of 255. The shader
-  treats a pixel that sits entirely at 0 or 255 as saturated and gains no protection from it, so this is
-  the pair to watch when the mask refuses a region you think is solid: if the game's own black is not 0,
-  or its white is not 255, the shader is looking for the wrong rail. **Diagnostics: levels outside the mask** restricts
-  the numbers to pixels the mask does not cover, so your own HUD cannot set them.
+  **darkest on top, lightest below** — the frame's own darkest and lightest colours, in steps out of 255.
+  The shader treats a pixel that sits entirely at 0 or 255 as saturated and gains no protection from it,
+  so this is the pair to watch when the mask refuses a region you think is solid: if the game's own black
+  is not 0, or its white is not 255, the shader is looking for the wrong rail. **Diagnostics: levels
+  outside the mask** restricts the numbers to pixels the mask does not cover, so your own HUD cannot set
+  them.
 
 ### The depth check
 
