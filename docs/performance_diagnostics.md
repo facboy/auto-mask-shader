@@ -8,7 +8,8 @@ paths, and neither tabulates the overlay.
 
 Companions: `docs/performance.md` and `docs/performance_compute.md` (the other paths, and the bytecode
 method), `docs/core-model.md` (the readings the views draw), `docs/verification.md` (the check, and the
-scenarios that need a game). §6 is the provenance view, which draws why a pixel is in the mask.
+scenarios that need a game). §6 is the provenance view, which draws why a pixel is in the mask, and §7
+the level readout, which measures the rails the clip exclusion tests.
 
 ## 1. Where the cost sits
 
@@ -19,23 +20,27 @@ alone:
 | variant | entry point | slots | samples |
 | --- | --- | ---: | ---: |
 | `diagnostics` | `PS_Restore` | 45 (8 without) | 4 (2 without) |
-| `diagnostics-compute` | `PS_Restore` | 121 (8 without) | 5 (2 without) |
+| `diagnostics-compute` | `PS_Restore` | 236 (8 without) | 6 (2 without) |
 | `diagnostics-depth` | `PS_Restore` | 96 (8 without) | 7 (2 without) |
-| `diagnostics-compute-depth` | `PS_Restore` | 167 (8 without) | 8 (2 without) |
+| `diagnostics-compute-depth` | `PS_Restore` | 286 (8 without) | 9 (2 without) |
 
 Two facts, both read from the report and the `.asm`:
 
-- **The overlay owns no pass and no target.** It reads the accumulator and the 1×1 `MotionStat` inside
-  `PS_Restore`'s `#if AutoMaskDiagnostics` block, so the tint is drawn in the pass that already writes
-  the frame. On the pixel path that is two extra taps — `AutoAccumB` and the 1×1 `MotionStat`. The
+- **The overlay owns no pass, and the pixel path owns no target.** It reads the accumulator and the 1×1
+  `MotionStat` inside `PS_Restore`'s `#if AutoMaskDiagnostics` block, so the tint is drawn in the pass
+  that already writes the frame. On the pixel path that is two extra taps — `AutoAccumB` and the 1×1
+  `MotionStat`. The compute path's level readout (§7) is the one target the overlay adds, 1×1. The
   depth normals probe is the largest block: 96 slots and seven taps with the depth switch on, rising to
-  167 where the compute path's step readout (§5) is compiled in beside it.
+  286 where the compute path's step and level readouts (§5, §7) are compiled in beside it. Every compute
+  readout is one or two reads of a single texel — the committed step and the level pair — so neither
+  grows with the frame.
 - **The overlay adds one full-resolution tap to `PS_Restore`.** `PS_Restore` is 8 slots and two taps
   (`BackBuffer`, `AutoHistory`) without the overlay, and 45 and four with it: the per-pixel tint's fetch
   of `texAutoAccumB` and the corner marker's read of `MotionStat`, which is one texel. The compute paths
-  are the same shape, plus the step readout's one-texel fetch of `AutoStep` (§5): the digit is guarded, so
-  it costs its slots only where the auto-detect toggle can be on. The provenance view (§6) adds a branch
-  and no tap: it reads the published alpha `PS_Restore` already fetches for the restore.
+  are the same shape, plus the step readout's fetch of `AutoStep` (§5) and the level readout's of
+  `AutoLevel` (§7), each one texel and each behind its own toggle: a readout costs its slots only where
+  the setting that fills it can be on. The provenance view (§6) adds a branch and no tap: it reads the
+  published alpha `PS_Restore` already fetches for the restore.
 
 The overlay's own frame, on the pixel path, is therefore ~29.5 MB of traffic the default path does not
 move: the restore's read of `texAutoAccumB`, one full-resolution fetch a frame. The corner marker's read
@@ -129,10 +134,13 @@ It is guarded twice over, so the pixel path and the toggle-off build pay nothing
 sampler exist only under `AutoMaskCompute`, and the draw is behind `AutoMaskAutoStep` — the value is only
 read when auto-detect is on. The glyph is a seven-segment numeral in the calculator layout, drawn from
 UV-space segments, not a font; a seven-segment box that is not square smears every bar together, which is
-why the readout's box is aspect-corrected. It is drawn bright red on a darkened box. What it costs is the
-compute paths' `PS_Restore`: 40 → 114 slots and 4 → 5 taps, the extra texel being that one fetch, with a
-further 89/162 on the depth variants where the normals probe is also compiled in. The arithmetic sits
-inside the corner branch, so a pixel outside the corner pays only the predicate.
+why the readout's box is aspect-corrected. It is drawn bright red on a darkened box. `AutoMaskDigit` is
+the segment set, 0–9, and it draws the numeral inset inside its box: the level readout (§7) puts three of
+those boxes side by side on the same grid, so the inset is the gutter that keeps their bars apart.
+
+The step draw alone takes the compute paths' `PS_Restore` from 45 to 135 slots and 4 to 5 taps, the extra
+texel being that one fetch; with the level block (§7) beside it the two together are 236 slots and 6 taps.
+The arithmetic sits inside the corner branch, so a pixel outside the corner pays only the predicate.
 
 ## 6. The provenance view
 
@@ -154,7 +162,39 @@ far apart on purpose: green against yellow was too close to separate at a glance
 beside the motion, confidence and normals views, so it is a `UIDebugProvenance` checkbox and not a slider or
 a definition, by the same rule the other checkboxes follow.
 
-## 7. How to verify a change here
+## 7. The level readout
+
+The clip exclusion tests the rails 0 and 255: a pixel pinned at all 0 or all 255 is saturated rather than
+still and earns no protection (`docs/core-model.md`). Whether a game's own black and white sit on those
+rails was drawn nowhere — the failure was silent, a region the mask refused with nothing to say why — so
+the bottom-right corner now stacks two three-digit readings, **darkest on top, lightest below**, in whole
+levels out of 255, in a three-cell block whose right edge is flush with the frame's, so its last column
+stands directly above the step cell. Both are the per-pixel `min(r, g, b)` / `max(r, g, b)`
+the clip test itself speaks in, taken over the frame (`CS_Accum`), and they lead the mask by one frame
+exactly as the step and the corner marker do.
+
+**Both pairs are measured, and a checkbox picks which is drawn**, so whole-frame against outside-mask can
+be compared without a recompile: the whole-frame pair is the quantity the clip test acts on, and the
+gated pair — pixels the published mask does not cover — is what it acts on once the HUD is subtracted, so
+a letterbox bar or a bright HUD cannot set the frame's own extremes. The gate reads the alpha of the
+history fetch `CS_Accum` already makes for its `rgb`, so it adds a `step` and a compare, no tap.
+
+**It owns no pass, no new definition and no full-resolution target.** The two `atomicMin`/`atomicMax`
+pairs ride `CS_Accum`'s existing `groupshared` zero-then-add shape and are handed over by `CS_Finish` into
+one 1×1 `RGBA32F` target — 4×1 `r32u` of tallies beside it — under `AutoMaskCompute && AutoMaskDiagnostics`,
+the tightest guard the reading has. That is the rule the structural switches follow: nothing outside the
+four compute-diagnostics variants allocates the target or runs the reduction, so every one of the
+seventy-four entry points outside those four is byte-identical, and inside them only `CS_Accum`,
+`CS_Finish` and `PS_Restore` gain code — `PS_DilateH` and `PS_DilateV` sit in those variants but read
+nothing new. What it costs is the compute paths' `PS_Restore`: 119 → 236 slots and 5 → 6 taps, the extra
+texel being that one fetch. The digit glyph is shared with the step readout (`AutoMaskDigit`, extended to
+0–9), drawn once per cell on the same grid and inset so neighbouring numerals keep a gutter. The three
+level cells and the step box are one cell size, 25.6 by 42.7 px at 1440p, which is one digit's own aspect,
+and the block's right edge is the frame's, so it does not sit a cell short of the step digit beside it.
+The reading is an instrument and not a knob: it changes no verdict, so the mask and the final picture must
+be identical with it drawn and not.
+
+## 8. How to verify a change here
 
 `uv run tools/verify_shaders.py check --hashes --opcodes`, before and after, exactly as on the other
 paths:

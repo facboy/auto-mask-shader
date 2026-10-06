@@ -87,7 +87,9 @@ here — `bank`, `gate`, `hold`, `motion` — both are listed under it.
   both comparisons) and whose colour is not pinned. **Moving** is the complement.
 - **clip exclusion / pinned colour / rails** — a frame at all `0` or all `255` is saturated rather than
   proved motionless, so it never reads as a hold; moves onto and off a rail are ordinary changes, and a
-  single pinned channel does not void the verdict. In a stopped scene it is a one-way door.
+  single pinned channel does not void the verdict. In a stopped scene it is a one-way door. The rails are
+  hardcoded full range, not a setting: a game presenting limited range has its own black and white
+  elsewhere, which the **level readout** is the instrument for.
 - **hold (the held frame)** — while the world is not drawn a still pixel is carried over untouched: no
   rise, no fall, no heal. One-sided, so a moving pixel still falls.
 - **one-way door** — the property that follows from the hold and the clip exclusion: a stopped scene can
@@ -411,6 +413,13 @@ readings.
   It reads the 1×1 `texAutoStep.r` the walk commits, so like the corner marker it leads the mask by one
   frame. It is a digit rather than a bar because it names a number; ReShade has no text renderer, so the
   glyph is drawn from UV-space segments.
+- **level readout** — the stacked pair of three-digit numbers drawn by `AutoMask_Restore` on the compute
+  path only: the frame's darkest and lightest levels, in whole steps out of 255. Darkest is the per-pixel
+  `min(r,g,b)` and lightest the `max(r,g,b)`, taken over the frame in `CS_Accum` and carried by
+  `CS_Finish`, so like the step readout it leads the mask by one frame. It is the pair to read against
+  the clip exclusion's rails 0 and 255: two numbers off those rails mean the game's own black and white
+  are not where the exclusion looks. Its `UIDebugLevelsUnmasked` checkbox measures only the pixels the
+  published mask does not cover, so a HUD or a letterbox bar cannot set them.
 - **variant** — one compiled combination of the preprocessor switches; the offline check compiles sixteen
   (`AutoMaskAntiBloom` and `AutoMaskDiagnostics` each at 0 and 1, crossed with `AutoMaskCompute` and
   `AutoMaskDepthMotion`).

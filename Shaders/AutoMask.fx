@@ -375,6 +375,16 @@ sampler AutoDilate { Texture = texAutoDilate; };
 	//Ping-pong: the accumulator samples A and stores to B; the back-edge that brings B to A rides the
 	//closing pass below, whose read of B serves it as well.
 	storage2D<float4> AutoDriftStore { Texture = texAutoDriftB; };
+	#if AutoMaskDiagnostics == 1
+		//The frame's darkest and lightest level, whole-frame in 0/1 and outside the published mask in 2/3,
+		//reduced in the accumulator's groups and handed to the readout by CS_Finish. The clip exclusion
+		//tests the rails 0 and 255, so the pair says whether the game's own floor and ceiling sit there.
+		texture texAutoLevelCount { Width = 4; Height = 1; Format = r32u; };
+		storage2D<uint> AutoLevelCount { Texture = texAutoLevelCount; };
+		texture texAutoLevel { Width = 1; Height = 1; Format = RGBA32F; };
+		storage2D<float4> AutoLevelStore { Texture = texAutoLevel; };
+		sampler AutoLevel { Texture = texAutoLevel; };
+	#endif
 #else
 	//Motion reduction targets: coarse downscale and 1x1 global coverage statistic. The coarse target is
 	//two readings, .r the share of the block that changed and .g the share that could have, so the
@@ -397,6 +407,13 @@ sampler AutoDilate { Texture = texAutoDilate; };
 	groupshared uint groupChanged;
 	groupshared uint groupActive;
 	groupshared uint groupHist[AUTOMASK_STEP_MAX];
+	#if AutoMaskDiagnostics == 1
+		//The level readout's two pairs, in the same zero-then-add shape as the tallies.
+		groupshared uint groupLevelMin;
+		groupshared uint groupLevelMax;
+		groupshared uint groupLevelMinUnmasked;
+		groupshared uint groupLevelMaxUnmasked;
+	#endif
 
 	//The accumulator as compute, plus the moved-pixel count the gate reads. The bounds guard is a
 	//predicate rather than an early return, since a barrier must sit in uniform flow control; and compute
@@ -410,7 +427,13 @@ sampler AutoDilate { Texture = texAutoDilate; };
 
 		float3 now = tex2Dlod(ReShade::BackBuffer, float4(texcoord, 0.0, 0.0)).rgb;
 		//The history carries the mask in its alpha, so only the rgb is the frame the comparison wants.
-		float3 before = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).rgb;
+		#if AutoMaskDiagnostics == 1
+			//The level readout needs that alpha as well, so it takes the whole read.
+			float4 historyRead = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0));
+			float3 before = historyRead.rgb;
+		#else
+			float3 before = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).rgb;
+		#endif
 		//The stored offset against the frame it was taken from, which is `before`: adding it back gives
 		//the average the ramp reads.
 		float3 drift = tex2Dlod(AutoDriftA, float4(texcoord, 0.0, 0.0)).rgb + before;
@@ -524,6 +547,12 @@ sampler AutoDilate { Texture = texAutoDilate; };
 		if (gi == 0){
 			groupChanged = 0u;
 			groupActive = 0u;
+			#if AutoMaskDiagnostics == 1
+				groupLevelMin = 255u;
+				groupLevelMax = 0u;
+				groupLevelMinUnmasked = 255u;
+				groupLevelMaxUnmasked = 0u;
+			#endif
 		}
 		if (gi < AUTOMASK_STEP_MAX)
 			groupHist[gi] = 0u;
@@ -537,6 +566,21 @@ sampler AutoDilate { Texture = texAutoDilate; };
 			atomicAdd(groupActive, 1u);
 		if (binned)
 			atomicAdd(groupHist[bin], 1u);
+		#if AutoMaskDiagnostics == 1
+			//The frame's own extremes off the level grid the comparison already speaks, and the same pair
+			//counted only where the published mask is clear. Both pairs are measured, so the readout's
+			//toggle is free to flip. `live` gates undefined out-of-frame samples.
+			if (live){
+				uint lo = uint(min(nowLevels.r, min(nowLevels.g, nowLevels.b)));
+				uint hi = uint(max(nowLevels.r, max(nowLevels.g, nowLevels.b)));
+				atomicMin(groupLevelMin, lo);
+				atomicMax(groupLevelMax, hi);
+				if (historyRead.a < 0.5){
+					atomicMin(groupLevelMinUnmasked, lo);
+					atomicMax(groupLevelMaxUnmasked, hi);
+				}
+			}
+		#endif
 		barrier();
 		//One thread hands both tallies over, the flush gated on the toggle so the off path does no
 		//histogram work. The bins are read with constant indices, so the reads stay in bounds, and a bin
@@ -548,6 +592,12 @@ sampler AutoDilate { Texture = texAutoDilate; };
 				for (int i = 0; i < AUTOMASK_STEP_MAX; i++)
 					if (groupHist[i] > 0u)
 						atomicAdd(AutoMotionHist, int2(i, 0), groupHist[i]);
+			#if AutoMaskDiagnostics == 1
+				atomicMin(AutoLevelCount, int2(0, 0), groupLevelMin);
+				atomicMax(AutoLevelCount, int2(1, 0), groupLevelMax);
+				atomicMin(AutoLevelCount, int2(2, 0), groupLevelMinUnmasked);
+				atomicMax(AutoLevelCount, int2(3, 0), groupLevelMaxUnmasked);
+			#endif
 		}
 
 		if (live){
@@ -573,6 +623,21 @@ sampler AutoDilate { Texture = texAutoDilate; };
 		tex2Dstore(AutoMotionActive, int2(0, 0), 0u);
 		float share = float(changedCount) / max(float(activeCount), 1.0);
 		tex2Dstore(AutoStatStore, int2(0, 0), share);
+
+		#if AutoMaskDiagnostics == 1
+			//Both level pairs into the float target the readout samples, then cleared for the next frame
+			//as the counters above are: 255 and 0 are the neutral seed a min and a max start from.
+			uint minAll = tex2Dfetch(AutoLevelCount, int2(0, 0));
+			uint maxAll = tex2Dfetch(AutoLevelCount, int2(1, 0));
+			uint minFree = tex2Dfetch(AutoLevelCount, int2(2, 0));
+			uint maxFree = tex2Dfetch(AutoLevelCount, int2(3, 0));
+			tex2Dstore(AutoLevelCount, int2(0, 0), 255u);
+			tex2Dstore(AutoLevelCount, int2(1, 0), 0u);
+			tex2Dstore(AutoLevelCount, int2(2, 0), 255u);
+			tex2Dstore(AutoLevelCount, int2(3, 0), 0u);
+			tex2Dstore(AutoLevelStore, int2(0, 0),
+				float4(float(minAll), float(maxAll), float(minFree), float(maxFree)));
+		#endif
 
 		//A pixel that did not change has no bin, so the bins sum to the count changing at the first level
 		//and each level's bin is what the level below subtracts: at the test for level L, `above` is
@@ -1028,6 +1093,18 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		ui_category = "Diagnostics";
 	> = false;
 
+	#if AutoMaskCompute == 1
+		//The level readout's other pair: on, the corner shows the extremes outside the mask, so a HUD or
+		//a letterbox bar cannot set the frame's own floor and ceiling. Both pairs are measured, so the
+		//toggle only picks which is drawn and costs nothing to flip.
+		uniform bool UIDebugLevelsUnmasked <
+			__UNIFORM_SLIDER_BOOL1
+			ui_label = "Diagnostics: levels outside the mask";
+			ui_tooltip = "On, the darkest and lightest levels in the bottom-right corner come only from pixels the mask does not cover, so a HUD or a letterbox bar cannot set them.\nOff, they are the whole frame's, which is the pair the clip exclusion tests";
+			ui_category = "Diagnostics";
+		> = false;
+	#endif
+
 	#if AutoMaskDepthMotion == 1
 		//The depth buffer's own orientation, so the pixels a walking camera can never move -- the floor and
 		//ceiling, whose normal points up -- can be seen against the scene.
@@ -1042,31 +1119,40 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 #endif
 
 #if AutoMaskCompute == 1 && AutoMaskDiagnostics == 1
-//Seven-segment digit for the step readout, in the readout's square box.
-float AutoMaskStepDigit(float2 uv, int d)
+//Seven-segment numeral covering 0-9, the one segment set the step and level readouts share. `uv` is the
+//numeral's own box, 0..1 across and down, so the caller insets it inside its cell; outside the box it
+//draws nothing, which is the gutter that keeps neighbouring numerals apart.
+float AutoMaskDigit(float2 uv, int d)
 {
-	float t = 0.2;
-	float c = t * 0.5;
-	float c1 = 1.0 - c;
-	bool hbar = uv.x > c && uv.x < c1;
-	bool a = uv.y < t && hbar;
-	bool g = abs(uv.y - 0.5) < c && hbar;
-	bool ds = uv.y > 1.0 - t && hbar;
-	bool vmid = uv.y > c && uv.y < 1.0 - c;
-	bool f = uv.x < t && vmid;
-	bool b = uv.x > 1.0 - t && vmid;
-	bool e = uv.x < t && uv.y > 0.5 && uv.y < 1.0 - c;
-	bool cseg = uv.x > 1.0 - t && uv.y > 0.5 && uv.y < 1.0 - c;
-	bool on;
-	if (d == 1) on = b || cseg;
+	float inside = (any(uv < 0.0) || any(uv > 1.0)) ? 0.0 : 1.0;
+	float t = 0.17;
+	float m = t * 0.5;
+	bool a = uv.y < t && uv.x > m && uv.x < 1.0 - m;
+	bool g = abs(uv.y - 0.5) < m && uv.x > m && uv.x < 1.0 - m;
+	bool ds = uv.y > 1.0 - t && uv.x > m && uv.x < 1.0 - m;
+	bool f = uv.x < t && uv.y > m && uv.y < 0.5 - m;
+	bool b = uv.x > 1.0 - t && uv.y > m && uv.y < 0.5 - m;
+	bool e = uv.x < t && uv.y > 0.5 + m && uv.y < 1.0 - m;
+	bool cseg = uv.x > 1.0 - t && uv.y > 0.5 + m && uv.y < 1.0 - m;
+	bool on = false;
+	if (d == 0) on = a || b || cseg || ds || e || f;
+	else if (d == 1) on = b || cseg;
 	else if (d == 2) on = a || b || g || e || ds;
 	else if (d == 3) on = a || b || g || cseg || ds;
 	else if (d == 4) on = f || g || b || cseg;
 	else if (d == 5) on = a || f || g || cseg || ds;
 	else if (d == 6) on = a || f || g || e || cseg || ds;
 	else if (d == 7) on = a || b || cseg;
-	else on = a || b || cseg || ds || e || f || g;
-	return on ? 1.0 : 0.0;
+	else if (d == 8) on = a || b || cseg || ds || e || f || g;
+	else on = a || b || cseg || ds || f || g;
+	return (on && inside > 0.5) ? 1.0 : 0.0;
+}
+
+//One numeral drawn in its cell: the numeral takes 0.72 of the cell and the rest is a gutter, so the bars
+//of neighbouring digits never meet. `local` is the position inside the cell, 0..1 across and down.
+float AutoMaskCellDigit(float2 local, int d)
+{
+	return AutoMaskDigit((local - 0.14) * (1.0 / 0.72), d);
 }
 #endif
 
@@ -1130,15 +1216,41 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		#endif
 
 		#if AutoMaskCompute == 1
-			//Bottom-right step readout: the measured RGB step, square so the digit is not stretched.
-			float2 stepSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
-			float2 stepMin = 1.0 - stepSize;
-			if (AutoMaskAutoStep && all(texcoord > stepMin)){
-				float2 g = (texcoord - stepMin) / stepSize;
+			//Bottom-right readouts, each numeral on a darkened box. Both use the same per-digit cell, so
+			//the step digit and each level digit sit on one grid, three cells wide for the levels and one
+			//for the step. The cell is the step readout's old box: one digit's own aspect, or a seven-
+			//segment numeral smears, and a numeral narrower than its cell so neighbours never meet.
+			float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
+			float2 cellMin = 1.0 - cellSize;
+			if (AutoMaskAutoStep && all(texcoord > cellMin)){
 				int step = clamp(int(tex2D(AutoStep, float2(0.5, 0.0)).r + 0.5), 1, 8);
 				color = lerp(color, float3(0.0, 0.0, 0.0), 0.8);
-				color = lerp(color, float3(1.0, 0.0, 0.0), AutoMaskStepDigit(g, step));
+				color = lerp(color, float3(1.0, 0.0, 0.0),
+					AutoMaskCellDigit((texcoord - cellMin) / cellSize, step));
 			}
+			#if AutoMaskDiagnostics == 1
+				//Levels: darkest on top, lightest below, three cells each, in the block left of the step
+				//box. Both pairs are already measured, so the toggle picks which is drawn rather than
+				//costing a recompile. The block's right edge is the frame's, so its last column stands
+				//directly above the step cell rather than a cell short of it.
+				float2 levelMin = cellMin - float2(2.0 * cellSize.x, 2.0 * cellSize.y);
+				if (all(texcoord > levelMin) && texcoord.x < 1.0 && texcoord.y < cellMin.y){
+					float4 level = tex2D(AutoLevel, float2(0.5, 0.0));
+					float2 cell = (texcoord - levelMin) / cellSize;
+					float darkest = UIDebugLevelsUnmasked ? level.b : level.r;
+					float lightest = UIDebugLevelsUnmasked ? level.a : level.g;
+					//Split as unsigned whole levels: an int divide warns, and modulo is not a ReShade intrinsic.
+					uint shown = uint(cell.y < 1.0 ? darkest : lightest);
+					uint hundreds = shown / 100u;
+					uint tens = (shown - hundreds * 100u) / 10u;
+					//The digit is picked by which cell the pixel is in. Thresholds on the block-wide position
+					//would overlap, drawing two numerals in one cell.
+					uint slot = uint(cell.x);
+					int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
+					color = lerp(color, float3(0.0, 0.0, 0.0), 0.8);
+					color = lerp(color, float3(0.2, 1.0, 0.2), AutoMaskCellDigit(float2(frac(cell.x), frac(cell.y)), digit));
+				}
+			#endif
 		#endif
 
 		//Bottom-left diagnostic state marker: magenta=live, yellow=stopped. Reads the same statistic the

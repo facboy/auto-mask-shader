@@ -166,7 +166,11 @@ Follows from what each pass reads:
    after the accumulate, since their only input is what it just wrote, and read on the next frame. With
    `AutoMaskCompute` on these two are gone, replaced by `CS_Finish`, which turns the exact count into the
    same share — and, off the same histogram, the measured step the next frame reads. The auto-deadband
-   therefore lands in the same slot and keeps the same one-frame-behind timing as the share.
+   therefore lands in the same slot and keeps the same one-frame-behind timing as the share. With the
+   overlay compiled in it hands over two more readings off tallies `CS_Accum` keeps beside the
+   histogram's: the frame's darkest and lightest level, whole-frame and outside the published mask
+   (`docs/performance_diagnostics.md` §7). The three ride one pass because all three need the same thing
+   the pixel path lacks — a reduction over every pixel rather than a sample of them.
 3. `PS_DilateH`, `PS_DilateV` — the boundary close, and both ping-pong back-edges. The horizontal pass
    reads the live side `texAutoAccumB` and writes it back to `texAutoAccumA` as a second render target:
    that write **is** the copy, and its read is the centre tap the pass already takes, so the back-edge

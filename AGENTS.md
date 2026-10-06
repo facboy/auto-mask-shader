@@ -147,8 +147,8 @@ carries no drift channel.
   `docs/ui-isolation-options.md` §6 and `docs/performance_diagnostics.md` §3.
 - The **confidence view** and the **provenance view** are per-pixel instruments that own no pass,
   target or definition; the **step readout** is a corner marker guarded by `AutoMaskCompute` and
-  `AutoMaskAutoStep`. See `docs/performance_diagnostics.md` §5–§6 and `docs/ui-isolation-options.md`
-  §5.5.1.
+  `AutoMaskAutoStep`, and the **level readout** by `AutoMaskCompute` and `AutoMaskDiagnostics`. See
+  `docs/performance_diagnostics.md` §5–§7 and `docs/ui-isolation-options.md` §5.5.1.
 - The frame's cost and each landed saving are accounted in `docs/performance.md`,
   `docs/performance-openings.md`, `docs/performance_compute.md` and `docs/performance_diagnostics.md`.
   Read the relevant entry before reopening a fold; the ones that shape code include the closing's luma

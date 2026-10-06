@@ -136,15 +136,22 @@ below it are development readings.
 | **Diagnostics: confidence view** | Two flat colours rather than a grade: **cyan** where the mask already includes the pixel, **magenta** where it is part-way there but has not made it yet. Magenta over dim scenery, with no interface there, is the shader part-way to protecting the world. |
 | **Diagnostics: provenance view** | Why each masked pixel is masked. **Green**: the accumulator claims it in its own right. **Magenta**: retention is holding it. **Blue**: only the mask grow radius reached it. Nothing where the mask does not cover the pixel. Reach for this when a region you expected to be held is not, or one you expected to clear lingers: it says which of the three is doing it. |
 | **Diagnostics: depth normals** *(depth check only)* | White where the surface faces up or down — the floor and ceiling, which depth motion cannot see on a walk — and black where it faces the way you walk. |
+| **Diagnostics: levels outside the mask** *(compute only)* | On, the darkest and lightest levels in the bottom-right corner come only from pixels the mask does not cover, so a HUD or a letterbox bar cannot set them. Off, they are the whole frame's, which is the pair the saturation test looks at. |
 
 The small block in the bottom-left corner is always drawn, and its colour tells you what the whole
 screen is doing: **magenta** while the world is being drawn, so what you are looking at is a live
 judgement, and **yellow** while it is not, so the mask is frozen and can only shrink.
 
-With **Use Compute Shaders** on and **Auto-detect RGB step** ticked, a small **digit** is drawn in the
-bottom-right corner: the RGB step the measurement has settled on, from 1 to 8. Higher means the shader is
-currently forgiving more small movement as noise. It shows nothing when auto-detect is off, since there is
-no measured value to show.
+With **Use Compute Shaders** on, the bottom-right corner can show two things, each as small numerals:
+
+- With **Auto-detect RGB step** on, one digit: the RGB step the measurement has settled on, from 1 to 8.
+  Higher means the shader is currently forgiving more small movement as noise.
+- A stacked pair of three-digit numbers, in a block whose right edge lines up with the step digit's,
+  **darkest on top, lightest below** — the frame's own darkest and lightest colours, in steps out of 255. The shader
+  treats a pixel that sits entirely at 0 or 255 as saturated and gains no protection from it, so this is
+  the pair to watch when the mask refuses a region you think is solid: if the game's own black is not 0,
+  or its white is not 255, the shader is looking for the wrong rail. **Diagnostics: levels outside the mask** restricts
+  the numbers to pixels the mask does not cover, so your own HUD cannot set them.
 
 ### The depth check
 

@@ -292,6 +292,32 @@ looking at is current.
   frame, a single-frame disagreement with the red is expected and is not a fault. The box is sized so the
   seven-segment glyph stays square in pixels (the corner inset is aspect-corrected), so check the bars are
   even rather than smeared, and that the digit stays in the corner and legible at a low resolution.
+- **The level readout, in the bottom-right corner and on the compute path only.** It stacks two
+  three-digit numbers — **darkest on top, lightest below** — the frame's per-pixel `min(r,g,b)` /
+  `max(r,g,b)` in whole levels out of 255, which is the pair the clip exclusion tests against the rails
+  0 and 255. It exists to answer whether the game's own black and white actually sit on those rails, a
+  question nothing else in the overlay could show. Off-GPU the guard is the check: the reduction is in
+  `CS_Accum`/`CS_Finish` and the draw in `PS_Restore`, all behind `AutoMaskCompute && AutoMaskDiagnostics`,
+  so every entry point outside the four compute-diagnostics variants must stay byte-identical, and inside
+  them only `CS_Accum`, `CS_Finish` and `PS_Restore` may move. On screen: put a *letterboxed* or
+  *hard-faded* frame up with the whole-frame pair selected and the two numbers should read 0 and 255 —
+  that rail is reached — then tick **Diagnostics: levels outside the mask** and the darkest should climb
+  above 0 and the lightest drop below 255, since the bars are no longer setting them; if they do not move,
+  the mask is not covering the bars and the gate is reading the same pixels. A game presenting
+  **limited range** — a black that is not 0, a white that is not 255 — shows as exactly that: two readings
+  away from the rails with nothing the clip test can catch there, which is the finding the readout exists
+  to produce. It leads the mask by one frame like the step and the corner marker, so a single-frame
+  mismatch with the picture is expected. Check the digit cells stay square and legible at a low
+  resolution, as for the step readout. The dialect has to accept the pair the way it was checked for the
+  histogram's `atomicAdd`: ReShade registers `atomicMin`/`atomicMax` on
+  `inout_storage2d_uint` with an `int2` coordinate, and on a `groupshared` variable with no coordinate, so
+  the same construct the bins already use covers this one. Geometry is the other off-GPU part: each
+  numeral is drawn inset in its cell, so neighbouring digits keep a gutter, and the cell is aspect-corrected
+  (0.01 across, 0.01 × 5/3 × aspect down) so the bars do not smear — the check sees none of that, so a
+  screenshot is what confirms the block reads as three separate numbers. Each numeral must be picked from
+  the cell it stands in, not from a threshold on the block-wide position: three such terms add, their
+  ranges overlap, and one cell draws two numerals at once. Its right edge must be flush with the frame's,
+  or the block sits one cell left of the step digit beside it.
 - **The premise's denominator, which a large dark region defeats.** The share is
   `changed / pixels that could change` rather than `changed / every pixel`, so a frame with a big
   black or letterboxed region has no ceiling below what movement can reach — were the share over every
@@ -387,7 +413,9 @@ looking at is current.
   second **AutoMask** block, or **Is the scene in motion?** drawn in the midst of **AutoMask** with a
   second **AutoMask** heading under it, is the failure to look for after any move of a uniform. Inside
   **Diagnostics** the order is the guide first: **motion view** with **motion gain** directly under it,
-  then the three development readings — **confidence view**, **provenance view** and **depth normals**.
+  then the three development readings — **confidence view**, **provenance view** and **depth normals** —
+  and, on the compute path, **levels outside the mask** last, since it is the compute-only view and its
+  heading must not sit inside the depth gate's.
 - The isolation gate, in the panel and in the mask: the checkbox ships off, so on first load **Isolated
   pixels** must show the gate alone with the count and radius hidden under it, and it must be a *second*
   gated category beside **RGB step detection**. With it on, a still speck with no still neighbourhood —
