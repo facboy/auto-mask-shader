@@ -299,16 +299,6 @@ uniform float AutoMaskHue <
 	ui_step = 1.0;
 > = 25.0;
 
-//Skips retention's column read for a pixel with no claim on its row a couple of pixels out, which a wide
-//element has and open scenery does not. On, most of a frame's open pixels skip two samples a frame; off, a
-//hole whose only claims lie on the column is still held.
-uniform bool AutoMaskColumnProbe <
-	__UNIFORM_SLIDER_BOOL1
-	ui_label = "Only check the column inside an element";
-	ui_tooltip = "On, retention reads the column only for a pixel that has a protected pixel a couple of pixels along its row -- true inside a wide element, false in open scenery. Skips a sample for most of the frame.\nOff, a hole whose only protected neighbours are above and below it, such as a thin vertical element, is also held";
-	ui_category = "Retention";
-> = false;
-
 //Targets
 //Accumulator ping-pong: .r=confidence/debt, .g=hold, .b=motion, .a=whether the verdict could speak,
 //which the motion reduce divides the changed share by on the pixel path and the compute tally carries.
@@ -804,12 +794,10 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//The loop's own centre step contributes only what the two taps above already gave: at zero offset
 	//the luma is the centre's own, so the edge test passes, and the neighbour is the centre verdict.
 	float nearby = step(0.5, centre.r);
-	//Retention's row pre-test rides the closing's own taps, which it takes for the mask anyway: a fill must
-	//be beside a claim, and the row's sides are in hand here for free. `rowNear` is the two sides the door
-	//asks for; `rowFar` reaches the couple of pixels the column probe asks about, and needs no tap of its
-	//own either. The column's sides are not on this axis, so they are read in the block below.
+	//Retention's row pre-test rides the closing's own +-1 taps, which it takes for the mask anyway: a
+	//fill must be beside a claim, and the row's two sides are in hand here for free. The column's are
+	//not, so they are read only where the row cannot open the walk.
 	float rowNear = 0.0;
-	float rowFar = 0.0;
 	//A tap past both radii feeds neither term, so the loop spans only the larger radius.
 	float span = min(max(r, reach), AUTOMASK_DILATE_MAX);
 
@@ -828,12 +816,11 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		//The count is the verdict, unbounded by luma: a contour inside a HUD must not cost it support.
 		float verdict = step(0.5, neighbour);
 		nearby += abs(float(i)) <= reach ? verdict : 0.0;
-		//Retention's row witnesses, off the tap already in hand: `rowNear` is the two sides at i = +-1,
-		//`rowFar` reaches +-2/+-3 for the column probe when it is switched on. Both are two opcodes a tap
-		//and stay unconditional: a branch to skip `rowNear` in a retention-off build costs a predicate and
-		//an `if_nz` to save a fused `max`, and measures dearer than the work it drops.
+		//Retention's row witness, off the tap already in hand: its two sides sit at i = +-1 and need no
+		//sample of their own. It is two opcodes a tap, so it stays unconditional: a branch to skip it in a
+		//retention-off build costs a predicate and an `if_nz` to save a fused `max`, and measures dearer
+		//than the work it drops. The column is not on this axis, so it is read in the block below.
 		rowNear = max(rowNear, abs(float(i)) <= 1.0 ? verdict : 0.0);
-		rowFar = max(rowFar, abs(float(i)) <= 3.0 ? verdict : 0.0);
 		mask = max(mask, neighbour * keep);
 	}
 	//Retention: a pixel the mask already claims keeps its place while a claimed pixel this frame
@@ -849,7 +836,7 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		bool own = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).a > 0.75;
 		bool near = rowNear > 0.5;
 		[branch]
-		if (!own && !near && (!AutoMaskColumnProbe || rowFar > 0.5))
+		if (!own && !near)
 			near = tex2Dlod(AutoAccumB, float4(texcoord + float2(0.0, texel.y), 0.0, 0.0)).r > 0.5
 			    || tex2Dlod(AutoAccumB, float4(texcoord - float2(0.0, texel.y), 0.0, 0.0)).r > 0.5;
 		float rest = 0.0;

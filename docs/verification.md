@@ -228,16 +228,6 @@ looking at is current.
   mask. The both-sides door needs no such alpha: a pixel at the element's edge has claim on one side only,
   so it stays out. Read off the mask view: raising
   **Retention reach in pixels** must widen the hold along the element and never push its edge outward.
-- **The column probe, `AutoMaskColumnProbe`, inside the retention category.** It ships off, so the block
-  with it clear must give the **unchanged mask** — the column read runs whenever the row and the history
-  leave the walk shut. On, the mask differs only where a hold's claims lie on the pixel's **column** with
-  none near on its row: a hole in a thin vertical or horizontal element, a gap between glyphs. A wide
-  element's own dither must be unaffected, since its holes have row claims inside the probe's reach and
-  never reach the column read. Read it in the provenance view over such a thin element: with the probe off
-  the hole is **magenta** (retention holds it), with it on the hole goes plain — that is the hold it drops,
-  which is the reason it is not the default. Off-GPU the property to re-read is that the two captures
-  (`rowNear`, `rowFar`) are both taken off the closing loop's own taps, so the probe adds no sample of its
-  own.
 - **The provenance view, `UIDebugProvenance`.** It draws why each masked pixel is masked, off the alpha
   `PS_DilateV` already publishes: **green** verdict-claimed, **magenta** retention-held, **blue**
   grow-radius-only, plain where the mask does not reach. It owns no pass, target or definition, so it must

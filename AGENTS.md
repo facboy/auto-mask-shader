@@ -128,12 +128,7 @@ changing the verdict, the hold, the move memory, the clip exclusion or the accum
   `127.5` truncates to `127/255 = 0.498` and the readers drop the pixel. 0.6 is `153/255` exactly, mid-window.
   `AutoMaskEstablished`
   opens the `Retention` category with the tick and hides the reach and the colour bound under it, off by
-  default, by the same rule as admission. `AutoMaskColumnProbe`, beside them, gates retention's column read
-  on a cheap "inside an element" row test — skipping the one sample the closing loop cannot hand over for a
-  pixel of open scenery — and ships off, since it drops a hold whose only claims lie on the pixel's column
-  (a thin vertical element, a glyph gap). It too owns no pass, target or shader, so it is a live checkbox
-  and not a definition: a fifth `#if` would double the check to thirty-two variants and elides nothing.
-  **The isolation gate is
+  default, by the same rule as admission. **The isolation gate is
   the term downstream:** a masked pixel is kept only while enough still pixels surround it, counted on the
   verdict rather than on colour, over its own isolation radius. It is the only thing that removes a pixel
   the verdict claimed, so it ships off too.
