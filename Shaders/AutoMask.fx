@@ -1131,7 +1131,7 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 
 		#if AutoMaskCompute == 1
 			//Bottom-right step readout: the measured RGB step, square so the digit is not stretched.
-			float2 stepSize = float2(0.02, 0.02 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
+			float2 stepSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
 			float2 stepMin = 1.0 - stepSize;
 			if (AutoMaskAutoStep && all(texcoord > stepMin)){
 				float2 g = (texcoord - stepMin) / stepSize;
@@ -1143,7 +1143,7 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 
 		//Bottom-left diagnostic state marker: magenta=live, yellow=stopped. Reads the same statistic the
 		//gate reads, so the corner reports the gate rather than a second copy of its verdict.
-		if (texcoord.x < 0.02 && texcoord.y > 0.98){
+		if (texcoord.x < 0.01 && texcoord.y > 0.98){
 			if (AutoMaskDrawn(tex2D(MotionStat, float2(0.5, 0.5)).r)){
 				return float4(1.0, 0.0, 1.0, 1.0);
 			}
