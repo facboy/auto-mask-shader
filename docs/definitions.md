@@ -409,10 +409,12 @@ readings.
   over it: magenta while the world is drawn, yellow while it is not. It reads
   the state about to govern the mask, one frame ahead of the decision.
 - **step readout** — the bottom-right digit drawn by `AutoMask_Restore` on the compute path only, while
-  **Auto-detect RGB step** is on: the committed measured step as a bright-red seven-segment numeral, 1–8.
+  **Auto-detect RGB step** is on: the committed measured step as a bright-red numeral, 1–8.
   It reads the 1×1 `texAutoStep.r` the walk commits, so like the corner marker it leads the mask by one
   frame. It is a digit rather than a bar because it names a number; ReShade has no text renderer, so the
-  glyph is drawn from UV-space segments.
+  glyph is drawn from UV space. `AutoMaskDigit` is the shared 0–9 set: a 3×5 bitmap per digit, two digits
+  packed to one `#define` and five `#define`s across the set, and `AutoMaskCellDigit` draws it inset on
+  the darkened box both readouts use.
 - **level readout** — the stacked pair of three-digit numbers drawn by `AutoMask_Restore` on the compute
   path only: the frame's darkest and lightest levels, in whole steps out of 255. Darkest is the per-pixel
   `min(r,g,b)` and lightest the `max(r,g,b)`, taken over the frame in `CS_Accum` and carried by

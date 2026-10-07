@@ -1,16 +1,20 @@
 # Refactor candidates
 
 Where `Shaders/AutoMask.fx` and `tools/verify_shaders.py` said the same thing twice, the fold each took,
-and what is deliberately not a candidate. **None of it changes what the shader or the check does.**
+and what is deliberately not a candidate. **A fold keeps what the shader decides and what the check
+reads**; the one exception is §3, where the readout's glyph is deliberately a different shape and the
+mask it sits beside is the thing held fixed.
 
 ## 1. What a candidate has to clear
 
 - **Identity is the evidence, not an opinion.** `uv run tools/verify_shaders.py check --hashes
   --opcodes` is run before and after each fold, and every entry point's bytecode sha256 and instruction
-  count must come out **identical**. There is no committed baseline, so the before-run is the baseline.
+  count must come out **identical** — except the entries the fold means to move, which §3 names. There is
+  no committed baseline, so the before-run is the baseline.
 - **An instruction count may not rise.** HLSL inlines a function by default, so a helper is not expected
   to cost a call — but register allocation and scheduling can still move, and the full-res accumulator is
-  the pass where it would matter. `--opcodes` on `CS_Accum` and `PS_Accum` is where that shows.
+  the pass where it would matter. `--opcodes` on `CS_Accum` and `PS_Accum` is where that shows. The one
+  fold that is meant to *fall* is §3's, and it falls on the diagnostic build alone.
 - **A construct the check cannot judge is not free.** `strip_for_fxc` rewrites the compute dialect before
   `fxc` sees it, so a clean compile says nothing about a `groupshared` array passed to a function, or a
   macro that hides a `barrier()`. `docs/verification.md` names the blind spot; anything in it has to be
@@ -74,13 +78,43 @@ sample or to take four more arguments, and the two paths' opcode counts are the 
 `stable` is a float used in arithmetic later in `CS_Accum`; the helper only ever tests it, so the
 conversion is at the call site and the accumulator's own uses are untouched.
 
-## 3. Considered and left
+## 3. Landed — the two readouts, one glyph
 
+`AutoMask_Restore`'s step digit and level block said the same thing twice: both picked a 0–9 numeral and
+both drew it inset on a darkened box, and the numeral itself was a nine-branch `if`/`else` chain whose only
+job was to choose among seven booleans. Both are folds:
+
+| helper | folds |
+| --- | --- |
+| `AUTOMASK_GLYPHS_01/23/45/67/89` | the 0–9 set as 3×5 bitmaps, two digits to a constant, replacing the branch chain |
+| `AutoMaskCellDigit(color, local, tint, digit)` | the darkened box, the inset and the glyph, written once for both readouts |
+
+**The glyph is a bitmap, not a segment list.** A seven-segment numeral needs seven interval tests per
+pixel plus a per-digit set; a 3×5 bitmap is one `floor(uv * float2(3, 5))`, one select, one shift and one
+masked test. The cell stays the same `5/3` aspect, so the corner grid and the gutter do not move. The
+packing is five `#define`s of two digits each rather than a uniform-indexed array: an array is a real
+`dcl_immediateConstantBuffer` in the `.asm` — data in the shader where the project refuses it, and the
+check's histogram counts its lines — and a constant wider than an unsigned int is truncated by fxc to its
+low 32 bits, which had silently eaten the top digits of the earlier 45- and 60-bit constants. All of it
+sits under `AutoMaskCompute && AutoMaskDiagnostics`, so the pixel path and the overlay-off builds never see it.
+
+The gain is the diagnostic build's own: `PS_Restore` falls from 236 to 130 slots on the compute paths and
+from 286 to 180 with the depth normals probe beside it, at the same six taps. Nothing outside the four
+compute-diagnostics variants moved — 92 of the 96 entry points are
+byte-identical, and the four that differ are each that variant's `PS_Restore`, the only pass the readouts
+draw in. Every call site and the constants sit inside the guard §7 requires a helper to stay inside.
+
+## 4. Considered and left
+
+- **An atlas font.** ReShade's own `DrawText.fxh` — fetched into the workspace and included by nothing —
+  is a `texture` with `source = "FontAtlas.png"`, an external asset this repository refuses on the same
+  rule as authored data, and it would replace the numerals with a different face rather than shrink them.
+  The in-shader bitmap is the part of that idea that fits, and it is §3.
 - **`PS_Motion`/`PS_MotionAvg`.** They look like a candidate against `CS_Accum`'s tally and are not: they
   are the pixel path's replacement for it, one of the two is a 1×1 reduce whose taps are its whole body,
   and the pair is what makes the `AutoMaskCompute = 0` hashes meaningful.
 
-## 4. Landed — `tools/verify_shaders.py`
+## 5. Landed — `tools/verify_shaders.py`
 
 - **The `fail(why)` fold, completed.** The exit-and-print prefix was written out at ten guard sites when
   the helper landed, and five runtime guards were missed — `technique_bindings`' three parse cross-checks
@@ -101,7 +135,7 @@ conversion is at the call site and the accumulator's own uses are untouched.
   are the account `docs/verification.md` points at, so a "shrink" of them would be a loss rather than a
   tidy.
 
-## 5. Left alone
+## 6. Left alone
 
 The same reading that took the folds above found these, and left each because the body is smaller than
 the ceremony around it:
@@ -116,13 +150,13 @@ the ceremony around it:
   name, so they are worth taking only alongside one of the folds above.
 - **Naming the 0.5 verdict step.** It is written as `step(0.5, …)` across `AutoMaskPublished`, both
   accumulators, both closing passes and the restore's diagnostics block — a
-  documentation gain only, which is the constant-merging §6 already refuses.
+  documentation gain only, which is the constant-merging §7 already refuses.
 - **`float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT)` in `CS_Accum`** where the pixel path
   writes `BUFFER_PIXEL_SIZE`: one value, two spellings, nothing else.
 
-Nothing in that reading reopens §3: the `PS_Motion`/`PS_MotionAvg` pair stands as argued.
+Nothing in that reading reopens §4: the `PS_Motion`/`PS_MotionAvg` pair stands as argued.
 
-## 6. What is not a candidate
+## 7. What is not a candidate
 
 - **The named constants cannot be merged.** `AUTOMASK_STEP_MAX`, `AUTOMASK_DRIFT_LAG`, `AUTOMASK_AXIS_MIN`
   and the reset's `max(deadband, 8.0)` are each deliberately not tied to the neighbouring constant —
@@ -136,7 +170,7 @@ Nothing in that reading reopens §3: the `PS_Motion`/`PS_MotionAvg` pair stands 
   those guards would allocate what the guard exists to elide. The header's helpers span only
   `AutoMaskCompute`'s *drift terms*, which stay in the `.fx` for that reason.
 
-## 7. How a step was, and is, verified
+## 8. How a step was, and is, verified
 
 - `uv run tools/verify_shaders.py check --hashes --opcodes`, run before and after against the step's own
   before-run: all 82 entry points' hashes and instruction counts came out identical.

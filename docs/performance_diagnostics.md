@@ -20,9 +20,9 @@ alone:
 | variant | entry point | slots | samples |
 | --- | --- | ---: | ---: |
 | `diagnostics` | `PS_Restore` | 45 (8 without) | 4 (2 without) |
-| `diagnostics-compute` | `PS_Restore` | 236 (8 without) | 6 (2 without) |
-| `diagnostics-depth` | `PS_Restore` | 96 (8 without) | 7 (2 without) |
-| `diagnostics-compute-depth` | `PS_Restore` | 286 (8 without) | 9 (2 without) |
+| `diagnostics-compute` | `PS_Restore` | 130 (8 without) | 6 (2 without) |
+| `diagnostics-depth` | `PS_Restore` | 94 (8 without) | 7 (2 without) |
+| `diagnostics-compute-depth` | `PS_Restore` | 180 (8 without) | 9 (2 without) |
 
 Two facts, both read from the report and the `.asm`:
 
@@ -30,8 +30,8 @@ Two facts, both read from the report and the `.asm`:
   `MotionStat` inside `PS_Restore`'s `#if AutoMaskDiagnostics` block, so the tint is drawn in the pass
   that already writes the frame. On the pixel path that is two extra taps — `AutoAccumB` and the 1×1
   `MotionStat`. The compute path's level readout (§7) is the one target the overlay adds, 1×1. The
-  depth normals probe is the largest block: 96 slots and seven taps with the depth switch on, rising to
-  286 where the compute path's step and level readouts (§5, §7) are compiled in beside it. Every compute
+  depth normals probe is the largest block: 94 slots and seven taps with the depth switch on, rising to
+  180 where the compute path's step and level readouts (§5, §7) are compiled in beside it. Every compute
   readout is one or two reads of a single texel — the committed step and the level pair — so neither
   grows with the frame.
 - **The overlay adds one full-resolution tap to `PS_Restore`.** `PS_Restore` is 8 slots and two taps
@@ -132,14 +132,17 @@ premise.
 
 It is guarded twice over, so the pixel path and the toggle-off build pay nothing: `texAutoStep` and its
 sampler exist only under `AutoMaskCompute`, and the draw is behind `AutoMaskAutoStep` — the value is only
-read when auto-detect is on. The glyph is a seven-segment numeral in the calculator layout, drawn from
-UV-space segments, not a font; a seven-segment box that is not square smears every bar together, which is
-why the readout's box is aspect-corrected. It is drawn bright red on a darkened box. `AutoMaskDigit` is
-the segment set, 0–9, and it draws the numeral inset inside its box: the level readout (§7) puts three of
-those boxes side by side on the same grid, so the inset is the gutter that keeps their bars apart.
+read when auto-detect is on. The glyph is a 3×5 bitmap numeral, drawn from UV space, not a font; the box
+stays aspect-corrected so the bitmap pixels are square. It is drawn bright red on a darkened box.
+`AutoMaskDigit` collects the digit's lit pixels as a 15-bit bitmap, two digits packed to one `#define` and
+five `#define`s across the set, so it is one select, one shift and one masked test rather than a branch per
+digit. The numeral is inset inside its box:
+the level readout (§7) puts three of those boxes side by side on the same grid, so the inset is the gutter
+that keeps neighbouring numerals apart. The inset and the darkened box are `AutoMaskCellDigit`, one helper
+both readouts call so neither carries its own copy.
 
-The step draw alone takes the compute paths' `PS_Restore` from 45 to 135 slots and 4 to 5 taps, the extra
-texel being that one fetch; with the level block (§7) beside it the two together are 236 slots and 6 taps.
+The step draw alone takes the compute paths' `PS_Restore` from 45 to 83 slots and 4 to 5 taps, the extra
+texel being that one fetch; with the level block (§7) beside it the two together are 130 slots and 6 taps.
 The arithmetic sits inside the corner branch, so a pixel outside the corner pays only the predicate.
 
 ## 6. The provenance view
@@ -185,9 +188,9 @@ the tightest guard the reading has. That is the rule the structural switches fol
 four compute-diagnostics variants allocates the target or runs the reduction, so every one of the
 seventy-four entry points outside those four is byte-identical, and inside them only `CS_Accum`,
 `CS_Finish` and `PS_Restore` gain code — `PS_DilateH` and `PS_DilateV` sit in those variants but read
-nothing new. What it costs is the compute paths' `PS_Restore`: 119 → 236 slots and 5 → 6 taps, the extra
-texel being that one fetch. The digit glyph is shared with the step readout (`AutoMaskDigit`, extended to
-0–9), drawn once per cell on the same grid and inset so neighbouring numerals keep a gutter. The three
+nothing new. What it costs is the compute paths' `PS_Restore`: 83 → 130 slots and 5 → 6 taps, the extra
+texel being that one fetch. The digit glyph is shared with the step readout (`AutoMaskDigit`, its 3×5
+bitmap set), drawn once per cell on the same grid and inset so neighbouring numerals keep a gutter. The three
 level cells and the step box are one cell size, 25.6 by 42.7 px at 1440p, which is one digit's own aspect,
 and the block's right edge is the frame's, so the last level column stands directly above the step cell.
 The reading is an instrument and not a knob: it changes no verdict, so the mask and the final picture must

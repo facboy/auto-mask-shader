@@ -1119,40 +1119,34 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 #endif
 
 #if AutoMaskCompute == 1 && AutoMaskDiagnostics == 1
-//Seven-segment numeral covering 0-9, the one segment set the step and level readouts share. `uv` is the
-//numeral's own box, 0..1 across and down, so the caller insets it inside its cell; outside the box it
-//draws nothing, which is the gutter that keeps neighbouring numerals apart.
+//The 0-9 numerals as 3x5 bitmaps, two digits to one constant, the even digit low and the odd high. Bit 0
+//is the top-left pixel and the bit index runs x + 3y, so a digit is one select, one shift and one
+//masked test. Both fields stay under 2^15, so each constant fits an unsigned int.
+#define AUTOMASK_GLYPHS_01 0x3A4D7B6Fu
+#define AUTOMASK_GLYPHS_23 0x3CF3F3E7u
+#define AUTOMASK_GLYPHS_45 0x3CE7C9EDu
+#define AUTOMASK_GLYPHS_67 0x2493FBCFu
+#define AUTOMASK_GLYPHS_89 0x3CF7FBEFu
+
+//One numeral: the pixel's bit is picked from the digit's bitmap. `uv` is the numeral's box, 0..1 across
+//and down; outside it nothing draws, which is the gutter that keeps neighbouring numerals apart.
 float AutoMaskDigit(float2 uv, int d)
 {
-	float inside = (any(uv < 0.0) || any(uv > 1.0)) ? 0.0 : 1.0;
-	float t = 0.17;
-	float m = t * 0.5;
-	bool a = uv.y < t && uv.x > m && uv.x < 1.0 - m;
-	bool g = abs(uv.y - 0.5) < m && uv.x > m && uv.x < 1.0 - m;
-	bool ds = uv.y > 1.0 - t && uv.x > m && uv.x < 1.0 - m;
-	bool f = uv.x < t && uv.y > m && uv.y < 0.5 - m;
-	bool b = uv.x > 1.0 - t && uv.y > m && uv.y < 0.5 - m;
-	bool e = uv.x < t && uv.y > 0.5 + m && uv.y < 1.0 - m;
-	bool cseg = uv.x > 1.0 - t && uv.y > 0.5 + m && uv.y < 1.0 - m;
-	bool on = false;
-	if (d == 0) on = a || b || cseg || ds || e || f;
-	else if (d == 1) on = b || cseg;
-	else if (d == 2) on = a || b || g || e || ds;
-	else if (d == 3) on = a || b || g || cseg || ds;
-	else if (d == 4) on = f || g || b || cseg;
-	else if (d == 5) on = a || f || g || cseg || ds;
-	else if (d == 6) on = a || f || g || e || cseg || ds;
-	else if (d == 7) on = a || b || cseg;
-	else if (d == 8) on = a || b || cseg || ds || e || f || g;
-	else on = a || b || cseg || ds || f || g;
-	return (on && inside > 0.5) ? 1.0 : 0.0;
+	if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+	float2 px = floor(uv * float2(3.0, 5.0));
+	uint glyphs = (d < 2) ? AUTOMASK_GLYPHS_01 : ((d < 4) ? AUTOMASK_GLYPHS_23
+		: ((d < 6) ? AUTOMASK_GLYPHS_45 : ((d < 8) ? AUTOMASK_GLYPHS_67 : AUTOMASK_GLYPHS_89)));
+	uint glyph = (glyphs >> ((d & 1) * 15)) & 0x7FFFu;
+	return ((glyph >> uint(px.x + 3.0 * px.y)) & 1u) != 0u ? 1.0 : 0.0;
 }
 
-//One numeral drawn in its cell: the numeral takes 0.72 of the cell and the rest is a gutter, so the bars
-//of neighbouring digits never meet. `local` is the position inside the cell, 0..1 across and down.
-float AutoMaskCellDigit(float2 local, int d)
+//One numeral drawn in its cell on a darkened box: the numeral takes 0.72 of the cell and the rest is a
+//gutter, so neighbouring numerals never meet. `local` is the position inside the cell, 0..1 across and
+//down.
+float3 AutoMaskCellDigit(float3 color, float2 local, float3 tint, int digit)
 {
-	return AutoMaskDigit((local - 0.14) * (1.0 / 0.72), d);
+	color = lerp(color, float3(0.0, 0.0, 0.0), 0.8);
+	return lerp(color, tint, AutoMaskDigit((local - 0.14) * (1.0 / 0.72), digit));
 }
 #endif
 
@@ -1218,15 +1212,13 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		#if AutoMaskCompute == 1
 			//Bottom-right readouts, each numeral on a darkened box. Both use the same per-digit cell, so
 			//the step digit and each level digit sit on one grid: three cells wide for the levels, one
-			//for the step. A cell is one digit's own aspect, since a seven-segment numeral smears in a
-			//box of any other shape, and the numeral inside it is narrower still so neighbours never meet.
+			//for the step. A cell is one digit's own aspect, since a numeral pixel smears in a box of any
+			//other shape, and the numeral inside it is narrower still so neighbours never meet.
 			float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
 			float2 cellMin = 1.0 - cellSize;
 			if (AutoMaskAutoStep && all(texcoord > cellMin)){
 				int step = clamp(int(tex2D(AutoStep, float2(0.5, 0.0)).r + 0.5), 1, 8);
-				color = lerp(color, float3(0.0, 0.0, 0.0), 0.8);
-				color = lerp(color, float3(1.0, 0.0, 0.0),
-					AutoMaskCellDigit((texcoord - cellMin) / cellSize, step));
+				color = AutoMaskCellDigit(color, (texcoord - cellMin) / cellSize, float3(1.0, 0.0, 0.0), step);
 			}
 			#if AutoMaskDiagnostics == 1
 				//Levels: darkest on top, lightest below, three cells each, in the block left of the step
@@ -1238,16 +1230,14 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 					float2 cell = (texcoord - levelMin) / cellSize;
 					float darkest = UIDebugLevelsUnmasked ? level.b : level.r;
 					float lightest = UIDebugLevelsUnmasked ? level.a : level.g;
-					//Split as unsigned whole levels: an int divide warns, and modulo is not a ReShade intrinsic.
 					uint shown = uint(cell.y < 1.0 ? darkest : lightest);
+					//The digit comes from the cell the pixel is in, as an unsigned whole level: an int divide
+					//warns, and modulo is not a ReShade intrinsic.
+					uint slot = uint(cell.x);
 					uint hundreds = shown / 100u;
 					uint tens = (shown - hundreds * 100u) / 10u;
-					//The digit comes from the cell the pixel is in: a threshold on the block-wide position
-					//matches two cells at once and draws two numerals in one.
-					uint slot = uint(cell.x);
 					int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
-					color = lerp(color, float3(0.0, 0.0, 0.0), 0.8);
-					color = lerp(color, float3(0.2, 1.0, 0.2), AutoMaskCellDigit(float2(frac(cell.x), frac(cell.y)), digit));
+					color = AutoMaskCellDigit(color, float2(frac(cell.x), frac(cell.y)), float3(0.2, 1.0, 0.2), digit);
 				}
 			#endif
 		#endif

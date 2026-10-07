@@ -282,7 +282,7 @@ looking at is current.
   `groupshared uint V__groupHist[8];` and `InterlockedAdd(V__groupHist[bin], 1u, _res)`. A construct this
   check cannot judge has to be verified against ReShade's source, not inferred from a passing compile.
 - **The step readout, in the bottom-right corner and on the compute path only.** It draws the committed
-  auto-detected step, 1–8, as a seven-segment numeral read from the 1×1 `texAutoStep.r`, in bright red on a
+  auto-detected step, 1–8, as a bitmap numeral read from the 1×1 `texAutoStep.r`, in bright red on a
   dark box, and only while **Auto-detect RGB step** is on. Off-GPU the guard is the check: the draw is behind
   `AutoMaskCompute` *and* the toggle, so the pixel path and the toggle-off build must be **byte-identical** to the
   pre-change build, and only the four compute variants' `PS_Restore` may move. On screen: with the toggle
@@ -290,8 +290,11 @@ looking at is current.
   scene settles low, a noisy one high — and it must change only when the auto-deadband commits, i.e. after
   `AUTOMASK_STEP_DWELL` frames, not every frame the histogram wobbles. Because it leads the mask by one
   frame, a single-frame disagreement with the red is expected and is not a fault. The box is sized so the
-  seven-segment glyph stays square in pixels (the corner inset is aspect-corrected), so check the bars are
-  even rather than smeared, and that the digit stays in the corner and legible at a low resolution.
+  bitmap pixels stay square (the corner inset is aspect-corrected), so check the numerals are not smeared,
+  and that the digit stays in the corner and legible at a low resolution. The 0–9 set is a 3×5 bitmap per
+  digit, two digits to one `#define` and five `#define`s across the set, so the off-GPU check on it is the
+  decode: each of the 15 bits of a digit's packed bitmap must match the glyph it stands for, at every one
+  of the 3×5 pixel positions (0 mismatches).
 - **The level readout, in the bottom-right corner and on the compute path only.** It stacks two
   three-digit numbers — **darkest on top, lightest below** — the frame's per-pixel `min(r,g,b)` /
   `max(r,g,b)` in whole levels out of 255, which is the pair the clip exclusion tests against the rails
