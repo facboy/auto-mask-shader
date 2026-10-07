@@ -267,6 +267,35 @@ reading as world, and a still panel reading as nothing at all. The instrument wa
 mechanism still unbuilt, and the semi-transparent case stays the documented limit. A future proposal owes
 the repo a **proportional** magnitude first.
 
+**The proportional magnitude was then built, as `AutoMaskAttenuation`, and the reading failed again.** The
+pixel's own change in deadbands (`maxDiff / deadband`) is a real magnitude and it cost almost nothing — it
+rides `.a` of `texAutoAccumB`, free on the compute path — but the comparison it fed was still wrong, and
+the error is in the reference, not the channel. The door claims a pixel whose own change is under
+`AutoMaskCoverage` percent of **the strongest change among the closing's own taps**, a window only
+`2 × AutoMaskDilate + 1` wide. Any quiet scenery pixel within three pixels of one high-contrast moving
+edge passes that test, so the door is not a reading of attenuation at all: it is a reading of *proximity to
+motion*. Replayed offline over a frame pair from the report, at the shipped `AutoMaskCoverage = 50`, it
+passes on **50.9% of the frame** and on **93.6% of the pixels that did not change at all** — the exact
+opposite of its premise, which is that a still pixel is interface. The threshold does not save it: at `5`
+percent it still passes on 7.6% of the frame, and on the same 93.6% of the still pixels, because a pixel
+that did not change has a ratio of zero against any positive window maximum.
+
+**On screen that reads as the mask painted over the scene.** The false claims are published as claims (the
+1.0 alpha, not the 0.6 the closing's growth publishes), so retention holds them and the mask spreads; and a
+masked pixel is one `AutoMask` blacks for anti-bloom and `AutoMask_Restore` puts back from the untouched
+frame, so every false claim also skips every effect downstream. The result is a bright, untonemapped
+outline standing out around every high-contrast edge in the picture — the door's own claim boundary drawn
+onto the image. That is what a game showed, and it is why **the door was removed** rather than retuned: the
+threshold moves the claimed share (7.6% of the frame at `5`) but never the still pixels it wrongly takes,
+so no position separates thin text from scenery beside motion.
+
+The limit this leaves standing is the one this section opened with, now with the reason measured: a
+per-pixel *spatial* comparison cannot separate thin interface from world that moves beside it, because
+over a `2r + 1` window the world's own contrast dominates the interface's absorption. A reading that
+separates them would have to be **temporal** — the rim of a stroke over a live scene changes less than its
+own history, not less than its neighbours — and that is a new statistic rather than a new threshold, and
+not scoped here.
+
 ### 5.9 The depth check — shipped, and the only depth use that survives
 
 The constraint that depth is unavailable for the interface is real but narrower than "unavailable":
@@ -407,7 +436,7 @@ off*. The decisions left open when it was built:
 | 5.5.2 | magnitude weighting | tuning sharpness, and only where the deadband is 2+ | none for the rule; it charges the pixels 5.5.1 was measured on faster | none — **closed on 5.5.1's reading** |
 | 5.6 | tile map | its three readings | a pass, a 16×16 target and a 2×1 reading target | compute + diagnostics — **built, then removed: the spatial rules it was kept to tune are per-pixel at 1–3 px, which a 160×90 cell cannot show** |
 | 5.7 | auto-placed deadzone | §3.4's manual tuning | off the tile map | — **dropped: the manual region was removed as unused** |
-| 5.8 | alpha-composite ratio | reading only | a new per-cell magnitude statistic, built as a pass with a `RGBA32F` grid and a share target | compute + diagnostics — **measured out and removed: the graded channel saturates, so the ratio cannot separate a panel from moving world** |
+| 5.8 | alpha-composite ratio | reading only | a new per-cell magnitude statistic, built as a pass with a `RGBA32F` grid and a share target; later the proportional form as a compute-only door | compute + diagnostics — **built and removed twice: first the graded channel saturates, then the proportional form compared against a `2r + 1` spatial window, which passes quiet scenery beside any moving edge** |
 | 5.9 | depth check | §3.3 in the common case (the panel no longer hides the drawing), not the panel over a stopped world | one `R32F` target, written on the closing pass; degrades to the picture's own premise with no depth bound | preprocessor definition, off — **shipped as `AutoMaskDepthMotion`** |
 | 5.10 | viewpoint-change premise | the animated-neighbour form of §3.3 — a still patch banked because a *different* region repaints | a depth-change share in place of the colour share; still misses animated geometry, and withholds stillness in textural-only scenes | live checkbox — **the selector shipped as `AutoMaskDepthOnly` and the case measured rare in a game, so the selector is enough; the premise itself is not scoped** |
 
