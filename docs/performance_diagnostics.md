@@ -8,8 +8,9 @@ paths, and neither tabulates the overlay.
 
 Companions: `docs/performance.md` and `docs/performance_compute.md` (the other paths, and the bytecode
 method), `docs/core-model.md` (the readings the views draw), `docs/verification.md` (the check, and the
-scenarios that need a game). §6 is the provenance view, which draws why a pixel is in the mask, and §7
-the level readout, which measures the rails the clip exclusion tests.
+scenarios that need a game). §6 is the provenance view, which draws why a pixel is in the mask, §7
+the level readout, which measures the rails the clip exclusion tests, and §9 the contour view, the
+reading the contour crossing was landed against.
 
 ## 1. Where the cost sits
 
@@ -19,10 +20,10 @@ alone:
 
 | variant | entry point | slots | samples |
 | --- | --- | ---: | ---: |
-| `diagnostics` | `PS_Restore` | 45 (8 without) | 4 (2 without) |
-| `diagnostics-compute` | `PS_Restore` | 130 (8 without) | 6 (2 without) |
-| `diagnostics-depth` | `PS_Restore` | 94 (8 without) | 7 (2 without) |
-| `diagnostics-compute-depth` | `PS_Restore` | 180 (8 without) | 9 (2 without) |
+| `diagnostics` | `PS_Restore` | 118 (8 without) | 12 (2 without) |
+| `diagnostics-compute` | `PS_Restore` | 206 (8 without) | 14 (2 without) |
+| `diagnostics-depth` | `PS_Restore` | 167 (8 without) | 15 (2 without) |
+| `diagnostics-compute-depth` | `PS_Restore` | 251 (8 without) | 17 (2 without) |
 
 Two facts, both read from the report and the `.asm`:
 
@@ -30,22 +31,34 @@ Two facts, both read from the report and the `.asm`:
   `MotionStat` inside `PS_Restore`'s `#if AutoMaskDiagnostics` block, so the tint is drawn in the pass
   that already writes the frame. On the pixel path that is two extra taps — `AutoAccumB` and the 1×1
   `MotionStat`. The compute path's level readout (§7) is the one target the overlay adds, 1×1. The
-  depth normals probe is the largest block: 94 slots and seven taps with the depth switch on, rising to
-  180 where the compute path's step and level readouts (§5, §7) are compiled in beside it. Every compute
-  readout is one or two reads of a single texel — the committed step and the level pair — so neither
-  grows with the frame.
-- **The overlay adds one full-resolution tap to `PS_Restore`.** `PS_Restore` is 8 slots and two taps
-  (`BackBuffer`, `AutoHistory`) without the overlay, and 45 and four with it: the per-pixel tint's fetch
-  of `texAutoAccumB` and the corner marker's read of `MotionStat`, which is one texel. The compute paths
-  are the same shape, plus the step readout's fetch of `AutoStep` (§5) and the level readout's of
-  `AutoLevel` (§7), each one texel and each behind its own toggle: a readout costs its slots only where
-  the setting that fills it can be on. The provenance view (§6) adds a branch and no tap: it reads the
-  published alpha `PS_Restore` already fetches for the restore.
+  depth normals probe is the largest block, rising to 251 slots and seventeen taps where the depth
+  switch, the compute path's step and level readouts (§5, §7) and the contour view (§9) are compiled in
+  beside it. Every compute readout is one or two reads of a single texel — the committed step and the
+  level pair — so neither grows with the frame.
+- **The overlay adds taps to `PS_Restore`, and the view's are a loop.** `PS_Restore` is 8 slots and two taps
+  (`BackBuffer`, `AutoHistory`) without the overlay, and 118 and twelve with it: the per-pixel tint's
+  fetch of `texAutoAccumB`, the corner marker's read of `MotionStat`, which is one texel, and the contour
+  view (§9), whose taps are a runtime `4 × AutoMaskDilate` loop out to the grow radius. **The `samples`
+  column is a static count of that loop's body, not of what a pixel pays.** The view's compiled delta is
+  eight sample opcodes — the four unrolled cross taps fetching the frame and the accumulator — but the
+  loop around them runs out to the grow radius, so the same code issues **eight sample opcodes at grow
+  radius 1 and twenty-four at radius 3**. The compute paths are the same shape, plus the step readout's
+  fetch of `AutoStep` (§5) and the level readout's of `AutoLevel` (§7), each one texel and each behind
+  its own toggle: a reading costs its slots only where the setting that fills it can be on. The
+  provenance view (§6) adds a branch and no tap: it reads the published alpha `PS_Restore` already
+  fetches for the restore.
 
 The overlay's own frame, on the pixel path, is therefore ~29.5 MB of traffic the default path does not
 move: the restore's read of `texAutoAccumB`, one full-resolution fetch a frame. The corner marker's read
-is one texel. Against a default path of five full-resolution passes and four targets, the overlay is no
-pass and no target.
+is one texel. **That figure counts the tint's single fetch and the corner marker's texel, not the contour
+view's own taps**, which are the runtime loop above and scale with the grow radius. Against a default
+path of five full-resolution passes and four targets, the overlay is no pass and no target.
+
+The contour crossing is not part of the overlay, but it lands in the closing both techniques share. With
+the lift folded into the loop's own `max` so no branch sits inside the loop, it now costs **+2 slots in
+`PS_DilateH` and +4 in `PS_DilateV` on every variant**, against +5 (compute) / +6 (pixel) and +6 the branch
+form took. It takes **no new sample and no new target on the mask path**: the lift reuses the tap's own
+claim, which both passes have already fetched.
 
 ## 2. The map pass, folded into the restore
 
@@ -203,9 +216,60 @@ paths:
 
 - A change under the diagnostics guard moves only the diagnostics variants' `PS_Restore`; every
   non-diagnostics variant — the eight with the overlay off — must stay byte-identical.
+- **The contour crossing is the exception to that first rule, because it is not an overlay change.** It
+  lands in the closing both techniques share, so its `PS_DilateH`/`PS_DilateV` delta appears in the
+  non-diagnostics variants too; what holds it to the overlay's own standard is that it takes no new sample
+  and no new target, so the mask path's **tap** count does not move even where its slot count does.
 - The quantization delta and the moved read change **what the views look like**, not what the mask
   decides: neither reads anything the verdict reads, so the mask and the final picture must be identical
   with the overlay on and off. That is the property to check, and it needs the overlay on a game —
   `docs/verification.md` lists the views' scenarios, and an agent cannot run one.
 - A change that reaches outside the guard is a change to another path and needs that path's own entry;
   the eight non-diagnostics variants in the report are the evidence it did not.
+
+
+## 9. The contour view
+
+The contour crossing (`AutoMaskContour`, `docs/core-model.md`) lets the grow radius cross the luma bound
+at a tap the mask itself claims. `UIDebugContour` draws **flat yellow** for every pixel the crossing adds,
+so it is **gated on `AutoMaskContour`**: the yellow appears only while the crossing is on, and nothing
+while it is off. A marked pixel is one not itself claimed, with a claimed cross neighbour whose luma step
+to it exceeds `AutoMaskEdge`. Yellow, not orange: the crossing is usually wanted over a warmly lit scene,
+where gold in the picture and orange in the view are one colour on screen.
+
+It reads `texAutoAccumB` and the frame at the pixel and at its four cross neighbours out to the grow
+radius, and it draws through the same `lerp(color, mark, tint * 0.7)` the other views use, unreachable
+with `UIDebugMotion` on. **Its taps follow the grow radius**, the bound the crossing itself runs under, so
+the view and the crossing agree at every radius: a hardcoded one-pixel cross was the first form and it
+under-drew the crossing at 2 and 3, which is the bug to look for if the view ever goes quiet at a raised
+`AutoMaskDilate`.
+
+**It is an upper reading of the population, and it is diagonally blind.** The view tests a pixel's four
+cross neighbours; the crossing is the closing's own separable walk, which carries growth diagonally and
+propagates through the mask — so a pixel the closing reaches two steps from any claim is no pixel the view
+can see. Measured over random claims and a four-level luma, twelve frames at grow radius 1, 2 and 3: the
+crossing added 3236 px, the view marked 7622 — **2.4×** — of which 4499 were **already in the plain
+luma-bounded mask** and are not the crossing's growth at all, while 113 added px went unmarked on the
+diagonal. So the yellow is a bound on what the crossing adds, not a count of it: pixels the plain grow
+already covered are drawn as if they were new, and the diagonal fringe is missed. An exact count would
+need the closing's own two-pass mask beside the crossing's, which the overlay has no target for.
+
+**A square is the expected reading, not a bug.** With the box on, the luma bound is inert wherever a claim
+lies inside the radius, so an isolated claim whose luma is a hard step from the world grows into a
+square whose side is twice the radius plus one: measured **9, 25 and 49 px at grow radius 1, 2 and 3**,
+against 1 px with the box off, and no mismatch against a square dilation at any radius. Reading a square
+yellow block around a lone bright element is that rule and not a fault in the view or the mask.
+
+**A one-pixel crossing was considered and not taken.** Capping the crossing at a single pixel is the one
+narrowing with a real functional effect: it would hold the halo at 9 px instead of the square and
+save 14–17 slots in this pass, but it would also stop sealing a soft edge out to the tuned radius, and it
+would break the property above — that the view's taps follow the grow radius and agree with the crossing at
+every radius. Capping the luma step instead would refuse the case the crossing exists for, a glyph edge far
+past the bound; requiring a claim on the rim changes almost nothing; requiring a thin contour is
+`docs/ui-isolation-options.md` §5.2's own trust test, already recorded there as measured out.
+
+**It owns no pass, target or definition**, and the mask itself is untouched by it: it reads values
+`PS_Restore` already fetches or fetches its own behind its own toggle. On the pixel path it takes the
+restore from 8 slots and two taps to 118 and twelve; the mask, the final picture and every entry point
+outside the four diagnostics variants are unchanged. That is the property to check — `docs/verification.md`
+names the scenarios the crossing itself needs a game for.

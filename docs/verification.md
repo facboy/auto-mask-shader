@@ -416,9 +416,9 @@ looking at is current.
   second **AutoMask** block, or **Is the scene in motion?** drawn in the midst of **AutoMask** with a
   second **AutoMask** heading under it, is the failure to look for after any move of a uniform. Inside
   **Diagnostics** the order is the guide first: **motion view** with **motion gain** directly under it,
-  then the three development readings — **confidence view**, **provenance view** and **depth normals** —
-  and, on the compute path, **levels outside the mask** last, since it is the compute-only view and its
-  heading must not sit inside the depth gate's.
+  then the four development readings — **confidence view**, **provenance view**, **contour view** and
+  **depth normals** — and, on the compute path, **levels outside the mask** last, since it is the
+  compute-only view and its heading must not sit inside the depth gate's.
 - The isolation gate, in the panel and in the mask: the checkbox ships off, so on first load **Isolated
   pixels** must show the gate alone with the count and radius hidden under it, and it must be a *second*
   gated category beside **RGB step detection**. With it on, a still speck with no still neighbourhood —
@@ -463,6 +463,43 @@ looking at is current.
   accumulator tap for the isolation count, so the closing must produce exactly the mask the unguarded
   form did. Sweep grow `0`–`3` against **Isolation radius** 1–3 and confirm the mask does not change
   shape where the two radii differ. Only `PS_DilateH`'s hash may move.
+- **The contour crossing, `AutoMaskContour`, and its contour view, `UIDebugContour`.** The crossing lifts
+  the luma bound at a tap the mask itself claims, in both closing passes. The view is gated on the
+  setting: its yellow appears only while **Grow across an interface contour** is on, and draws nothing
+  while it is off, so what it marks is the mask's own growth. **Ticking the view must leave the mask and
+  the final picture identical** — it reads the accumulator and the frame and changes no verdict — and the
+  crossing ships off, so with it clear the mask must be **byte-identical** to the pre-change one on both
+  paths. **The view's taps run out to the grow radius**, since that is the bound the crossing runs under: at **Mask
+  grow radius 2 or 3** the yellow must reach as far as the crossing does, and it was the first form's
+  hardcoded one-pixel cross that under-drew the crossing at every radius above `1` — so if the yellow
+  visibly *stops short* of the crossing at a raised radius, the taps have lost their reach. **The view is
+  an upper reading of the population, not a count of it**, and the two ways it errs must be read as
+  instrument limits rather than as a broken crossing: it marks the crossing's growth *plus* pixels the
+  plain luma-bounded grow already covered — over random claims and a four-level luma, twelve frames at
+  grow radius 1, 2 and 3, it marked 7622 px where the crossing added 3236, **2.4×**, of which 4499 were
+  already in the plain mask — and it under-draws the **diagonal** fringe, which its four cross directions
+  cannot see, missing 113 added px over the same run. **A square is the expected reading**: with the box
+  on, an isolated claim whose luma is a hard step from the world grows into a square whose side is twice
+  the grow radius plus one — 9, 25 and 49 px at grow radius 1, 2 and 3, against 1 px box off, with no
+  mismatch against a square dilation at any radius — so a square yellow block around a lone bright element
+  is the rule doing what it says, not a fault. The reading it was landed against is off-GPU
+  (`tools/.work/`, not committed): the box off reproduces the pre-change closing over random masks and
+  claims; the crossing from one claimed pixel reaches every offset out to the grow radius on each axis
+  and **nothing at the radius plus one**, at grow 1–3 against isolation 1–3; and at **grow 0** it adds
+  nothing, since the lift is inside `inRange` — a lift placed outside that bound reaches the isolation
+  radius instead and is the bug to look for. The added set's width around a claimed region was measured
+  rather than assumed: a solid plate grows a band **up to 2, 4 or 6 px per axis at grow radius 1, 2 and
+  3** — the grow radius a side — since the crossing is unconditional toward a claimed tap within the
+  radius. On screen, with the box on over anti-aliased text **sitting on a solid plate**, the plate's own
+  rim must fill out from the claim; over the same text **on live world**, nothing may change — that is
+  the documented limit, since a glyph over moving scenery is never claimed and nothing beside its stroke
+  certifies. The pixels the crossing adds must read **blue** in the provenance view, never green or
+  magenta, even with **Enable isolated pixel removal** and **Keep an already-claimed pixel through a move**
+  both on: a crossed pixel publishes 0.6 and must not become claim-worthy. The failure to watch is a **rim
+  of false mask around a claimed element over scenery** — pixels beside a claimed HUD edge joining the mask
+  and the restore putting the stored frame back over them, the faint untonemapped outline §5.8 witnessed.
+  The negative control is a screen with no claim anywhere: the crossing must add nothing and the view must
+  draw nothing.
 - **The confidence view, the reading §5.5 asked for, and the answer it produced.** It is a per-pixel
   read of the accumulator, so it exists on the pixel path too: it must be
   selectable with the compute switch either way, and absent only with the diagnostics overlay compiled

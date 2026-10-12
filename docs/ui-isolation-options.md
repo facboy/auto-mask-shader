@@ -12,7 +12,8 @@ have been settled by building or measuring:
 - §5.2's fill, §5.4's arrivals, §5.5's confidence weighting, §5.7's deadzone, §5.8's ratio and §5.10's
   premise are all **measured out or dropped**, each with its reason below. §5.9's depth use **shipped**
   as `AutoMaskDepthMotion`; §5.10's question against it was answered rare, so its selector
-  (`AutoMaskDepthOnly`) is enough and the premise proper stays unbuilt.
+  (`AutoMaskDepthOnly`) is enough and the premise proper stays unbuilt. §5.2's **contour trust shipped in
+  a narrower form**: not a fill, but the closing crossing its own luma bound at a claimed tap.
 
 Companions: `docs/core-model.md` (the verdict the isolation rides on), `docs/compute-path.md` (the compute
 path most of this would live in), `docs/optical-flow.md` (the one instrument already built, watched and
@@ -27,6 +28,7 @@ composited picture. Three are already spent:
 | --- | --- | --- |
 | temporal coherence | the accumulator | the per-pixel verdict |
 | image structure | the luma step in `PS_DilateH`/`PS_DilateV` (`AutoMaskEdge`) | only where the growth stops |
+| temporal coherence at a claim | `AutoMaskContour`, in the same closing passes | whether the growth may cross that luma step |
 | spatial coherence on the verdict | the isolation gate, riding in `texAutoDilate` | whether a claimed pixel is kept |
 
 The unused axis is the fourth: **coherence of change events over space** — the verdict judges a pixel,
@@ -129,6 +131,29 @@ Three measured reasons:
 The persistence test does not rescue it: a border broken into dashes is perfectly stable, so a history
 would certify it as a trusted contour. A persistence store separates coincidental stillness from an
 authored line; it cannot separate an authored line from an authored line with breaks in it.
+
+**The trust test shipped in a narrower form: the closing crosses its own luma bound at a claimed tap.**
+Not a fill — the fill above is closed — but the same certification spent on the closing rather than on a
+region behind it. The luma bound (`AutoMaskEdge`) is what refuses the growth at the HUD's *own* edge: a
+white glyph on dark ground is a ~180-level step, so `AutoMaskEdgeKeep` returns zero and the closing covers
+only what it can reach by walking *along* a stroke whose luma is uniform. `AutoMaskContour` lifts that
+bound at a tap `texAutoAccumB` already claims — a tap that has held still for `AutoMaskRise` frames, which
+is the persistence this section names, already computed and already sampled at the crossing site. The
+crossed pixel is **growth, not a claim** (`AUTOMASK_ALPHA_GROWTH`), so it cannot seed a retention hold, and
+the lift stays inside `inRange`, so the grow radius still bounds the crossing. It is a live checkbox in
+`AutoMask`, off by default. `docs/core-model.md` has the shipped design and `docs/performance_diagnostics.md`
+§9 the view it was landed against.
+
+**What it answers, and what it does not.** It closes an element's own anti-aliased rim where the element
+has a bit-stable part to grow out from. It does **not** certify a contour with no claim beside it — the
+same hole this section names for the fill: a glyph drawn over live world is never claimed, so nothing near
+its stroke certifies a crossing and it goes unprotected. And a dashes-only border whose dashes are claimed
+is a set of claimed taps, so the crossing bridges the gaps between them exactly as it bridges a stroke's
+rim: the trust test separates coincidental stillness from an authored line, not an authored line from an
+authored line with breaks in it. The failure watched for is a **rim of false mask** around a claimed
+element over scenery, the faint untonemapped outline §5.8 witnessed, bounded to one `r`-wide ring rather
+than a walk because the crossed pixels are not claim-worthy. The scenarios that need a game are in
+`docs/verification.md`.
 
 ### 5.3 Admit only non-isolated entrants
 
@@ -430,6 +455,7 @@ off*. The decisions left open when it was built:
 | 5.1 | directional densities | §3.1 for axis and diagonal strokes; mid-slopes lapse as the radius rises | no new taps, riding the existing passes | live checkbox — **shipped, four-axis** |
 | 5.1 | connected-component area | §3.1 in any orientation | the passes are not boundable, measured | live checkbox, compute-only — **measured out** |
 | 5.2 | contour-bounded fill | §3.2 | fill + a small contour history | live checkbox — **bounded form built as a probe and measured out** |
+| 5.2 | contour crossing | an element's own anti-aliased rim | one predicate at a claimed tap the closing already samples; no target, pass or switch | live checkbox — **shipped as `AutoMaskContour`, off: the luma bound's certified exception** |
 | 5.3 | non-isolated admission | speck seeding | four taps on the verdict already in hand, and no new target | live checkbox — **shipped, with the seed as the second door** |
 | 5.4 | arrival detection | §3.3 | tile map + a patch test | live checkbox, compute-only — **measured out: the window is narrower than the rise it would unlock** |
 | 5.5.1 | confidence-weighted count | tuning sharpness | an overlay view off the accumulator, no pass or target | live checkbox inside the gate — **measured out: the band under the line is dim scenery drifting below the comparison's resolution, so weighting keeps more of it** |
@@ -440,9 +466,9 @@ off*. The decisions left open when it was built:
 | 5.9 | depth check | §3.3 in the common case (the panel no longer hides the drawing), not the panel over a stopped world | one `R32F` target, written on the closing pass; degrades to the picture's own premise with no depth bound | preprocessor definition, off — **shipped as `AutoMaskDepthMotion`** |
 | 5.10 | viewpoint-change premise | the animated-neighbour form of §3.3 — a still patch banked because a *different* region repaints | a depth-change share in place of the colour share; still misses animated geometry, and withholds stillness in textural-only scenes | live checkbox — **the selector shipped as `AutoMaskDepthOnly` and the case measured rare in a game, so the selector is enough; the premise itself is not scoped** |
 
-The four-axis door and the admission seed shipped. §6's tile map and its readings were built as one
-instrument step with nothing wired into the mask, and **removed once the readings were settled**: its one
-unique view answered a gate that ships off, and the rule it was kept to tune — the isolation gate — works
-at a radius far below a cell. §5.2's fill, §5.4's arrivals, §5.5's confidence weighting, §5.8's ratio and
-§5.10's premise are closed with the reasons in their sections, and §5.9's depth check is the one depth use
-that survives.
+The four-axis door and the admission seed shipped, and §5.2's contour trust shipped with them in its
+narrower form. §6's tile map and its readings were built as one instrument step with nothing wired into
+the mask, and **removed once the readings were settled**: its one unique view answered a gate that ships
+off, and the rule it was kept to tune — the isolation gate — works at a radius far below a cell. §5.2's
+fill, §5.4's arrivals, §5.5's confidence weighting, §5.8's ratio and §5.10's premise are closed with the
+reasons in their sections, and §5.9's depth check is the one depth use that survives.

@@ -171,6 +171,17 @@ uniform float AutoMaskEdge <
 	ui_step = 1.0;
 > = 40.0;
 
+//Lets the grow radius cross the luma bound at a tap the mask itself claims, so an element's own
+//anti-aliased rim fills out from the claim instead of stopping at it. The claim is the certification:
+//a contour with no claimed pixel beside it -- thin interface over live world -- is not crossed. A
+//crossed pixel is growth rather than a claim, so nothing downstream holds on it.
+uniform bool AutoMaskContour <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Grow across an interface contour";
+	ui_tooltip = "On, the mask grow radius may cross the luma bound above where the tap it grows into is itself claimed by the accumulator.\nThis fills an element's own anti-aliased edge out from the element instead of stopping at it, and the growth reaches any claimed pixel within the grow radius, so the added band can be up to that radius wide on each side.\nThe claim is what certifies the crossing, so interface with no claimed pixel beside it -- text over live world -- is still not crossed.\nA crossed pixel is growth, not a claim, so retention cannot rest on it";
+	ui_category = "AutoMask";
+> = false;
+
 #if AutoMaskCompute == 1
 	//How long a colour lingers in the average the drift comparison reads, catching a shift too small
 	//to cross a level between two frames. 0 turns it off.
@@ -320,7 +331,8 @@ sampler AutoHistory { Texture = texAutoHistory; };
 
 //Intermediate target for separable dilation. .g carries the isolation gate's row count, .b the centre
 //verdict and .a the centre luma, channels the closing radius leaves unused: the vertical pass counts a
-//column and a diagonal off taps it already takes, and bounds them by a luma it does not re-derive.
+//column and a diagonal off taps it already takes, bounds them by a luma it does not re-derive, and
+//certifies a crossing off .b without a sample of its own.
 texture texAutoDilate { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
 sampler AutoDilate { Texture = texAutoDilate; };
 
@@ -854,6 +866,8 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		//so the copy is verbatim and the target is RGBA16F.
 		float4 drift = tex2D(AutoDriftB, texcoord);
 	#endif
+	//Hoisted once for the whole loop: the lift is then one multiply and one max a tap, no branch.
+	float contourLift = AutoMaskContour ? 1.0 : 0.0;
 	float3 rgbCentre = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	float lumaCentre = AutoMaskLuma(rgbCentre);
 	//The loop's own centre step contributes only what the two taps above already gave: at zero offset
@@ -874,12 +888,14 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		//A tap past the grow radius is dead to the luma bound however it reads, so the frame is not
 		//sampled for it. The branch is on the loop index against a uniform radius, so the wavefront stays
 		//agreed.
+		float neighbour = tex2D(AutoAccumB, uv).r;
+		float verdict = step(0.5, neighbour);
+		//A claimed tap is a contour the mask itself holds, so the grow radius may cross to it.
 		float keep = 0.0;
 		if (inRange)
-			keep = AutoMaskEdgeKeep(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb), lumaCentre, true);
-		float neighbour = tex2D(AutoAccumB, uv).r;
+			keep = max(AutoMaskEdgeKeep(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb), lumaCentre, true),
+			           contourLift * verdict);
 		//The count is the verdict, unbounded by luma: a contour inside a HUD must not cost it support.
-		float verdict = step(0.5, neighbour);
 		nearby += abs(float(i)) <= reach ? verdict : 0.0;
 		//Retention's row witness, off the tap already in hand: its two sides sit at i = +-1 and need no
 		//sample of their own. It is two opcodes a tap, so it stays unconditional: a branch to skip it in a
@@ -975,6 +991,8 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	float4 centre = tex2D(AutoDilate, texcoord);
 	float mask = centre.r;
 	float lumaCentre = centre.a;
+	//Hoisted as in the horizontal pass: one multiply and one max a tap, no second branch.
+	float contourLift = AutoMaskContour ? 1.0 : 0.0;
 	//The four runs through this pixel: its column, and its two diagonals. Its row is the centre's own
 	//count, already in .g, and the diagonals read the centre verdict .b so a contour inside a HUD
 	//cannot cost them, exactly as the row count is unbounded by luma.
@@ -993,7 +1011,10 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		float2 uv = texcoord + float2(0.0, i * texel.y);
 		bool inRange = abs(float(i)) <= r;
 		float4 row = tex2D(AutoDilate, uv);
-		float keep = AutoMaskEdgeKeep(row.a, lumaCentre, inRange);
+		//row.b is the horizontal pass's claim flag for this tap, this frame; the grow radius still bounds
+		//the crossing, so a tap past it stays dead to the luma bound however claimed it is.
+		float keep = max(AutoMaskEdgeKeep(row.a, lumaCentre, inRange),
+		                 inRange ? contourLift * step(0.5, row.b) : 0.0);
 		//The gate's extra taps sit behind its own checkbox, which ships off, so the default path does
 		//not take them: the column and the diagonals cost nothing while nothing reads them.
 		if (AutoMaskIsolated && abs(float(i)) <= reach){
@@ -1093,6 +1114,16 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		ui_category = "Diagnostics";
 	> = false;
 
+	//Contour view: the pixels the crossing adds while Grow across an interface contour is on, drawn in one
+	//flat hue with the mask untouched. Its taps follow the grow radius the crossing is bounded by, so the
+	//view and the crossing agree at every radius.
+	uniform bool UIDebugContour <
+		__UNIFORM_SLIDER_BOOL1
+		ui_label = "Diagnostics: contour view";
+		ui_tooltip = "On with Grow across an interface contour, the overlay shows every pixel that setting adds: unclaimed in its own right, with a claimed cross neighbour within the Mask grow radius whose luma step is past the boundary.\nOff, or with that setting off, it draws nothing, and the mask is never changed by this view";
+		ui_category = "Diagnostics";
+	> = false;
+
 	#if AutoMaskCompute == 1
 		//The level readout's other pair: on, the corner shows the extremes outside the mask, so a HUD or
 		//a letterbox bar cannot set the frame's own floor and ceiling. Both pairs are measured, so the
@@ -1189,6 +1220,29 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 			mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
 			     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0));
 			tint = inMask;
+		}
+		//Contour view: the pixels the crossing adds, in one flat hue with the mask untouched. An unclaimed
+		//pixel with a claimed cross neighbour whose luma step is past the boundary is what the crossing
+		//certifies. The taps run out to the grow radius, matching the cross the closing walks. Gated on the
+		//setting, so the view draws nothing while the crossing is off and the mask is not taking them.
+		if (!UIDebugMotion && UIDebugContour && AutoMaskContour){
+			float2 texel = BUFFER_PIXEL_SIZE;
+			float ownLuma = AutoMaskLuma(live);
+			bool crossed = false;
+			int contourReach = int(floor(AutoMaskDilate + 0.5));
+			[loop]
+			for (int k = 1; k <= contourReach; k++){
+				[unroll]
+				for (int d = 0; d < 4; d++){
+					int ox = (d == 0) ? k : ((d == 1) ? -k : 0);
+					int oy = (d == 2) ? k : ((d == 3) ? -k : 0);
+					float2 uv = texcoord + float2(ox, oy) * texel;
+					float stepLuma = abs(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb) - ownLuma) * 255.0;
+					crossed = crossed || (step(0.5, tex2D(AutoAccumB, uv).r) * step(AutoMaskEdge, stepLuma) > 0.5);
+				}
+			}
+			mark = float3(1.0, 1.0, 0.0);   //yellow: what the crossing would add
+			tint = (!(verdict > 0.5) && crossed) ? 1.0 : 0.0;
 		}
 		color = lerp(color, mark, tint * 0.7);
 

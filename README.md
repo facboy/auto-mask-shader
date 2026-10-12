@@ -77,6 +77,7 @@ The settings always in play.
 | --- | --- |
 | **Mask grow radius** | Grows the mask slightly so anti-aliased edges and thin text come out solid instead of speckled. `0` turns it off. |
 | **Luma step counted as a boundary** | Stops that growth at a real edge in the picture, so the mask snaps to the HUD's outline instead of spilling out into the scenery. |
+| **Grow across an interface contour** | Off by default. On, the growth may cross the boundary above where the pixel it grows into is itself already in the mask, so an element's own soft edge fills out from the element instead of stopping at it. The growth may reach any masked pixel within the **Mask grow radius**, so the added band can be as wide as that radius on each side, and the boundary then stops the growth only where no masked pixel lies that near. It only helps where the mask already reaches beside the edge, so thin text drawn over moving scenery with nothing masked nearby still goes unprotected. Off, the boundary stops the growth as before. |
 | **Drift horizon (seconds)** *(Use Compute Shaders only)* | How long the slow colour average the drift comparison reads remembers. It catches scenery that shifts by less than one step of colour a frame — a skybox panning slowly — which the frame-to-frame comparison cannot see. `0` turns the comparison off. |
 | **Stop specks entering the mask** | Off by default. On, a still pixel with no protected pixel beside it takes twice as long to be added, so lone specks and scenery are not added to the mask; a solid element still appears normally. |
 | **RGB step counted as a change** | How much a pixel's colour may change between two frames before it counts as motion, as a number of colour steps out of 255. A colour is stored with 256 possible values, so `1` is the most sensitive: any change at all counts as motion. Raise it only if the overlay shows red over things genuinely not moving — noise, dithering, temporal anti-aliasing — at the cost of no longer seeing the smallest movements. It decides whether a pixel moved, never what moving costs. |
@@ -135,6 +136,7 @@ below it are development readings.
 | **Diagnostics: motion gain** | Brightens the red motion reading, so a change too small to see becomes visible. |
 | **Diagnostics: confidence view** | Two flat colours rather than a grade: **cyan** where the mask already includes the pixel, **magenta** where it is part-way there but has not made it yet. Magenta over dim scenery, with no interface there, is the shader part-way to protecting the world. |
 | **Diagnostics: provenance view** | Why each masked pixel is masked. **Green**: the accumulator claims it in its own right. **Magenta**: retention is holding it. **Blue**: only the mask grow radius reached it. Nothing where the mask does not cover the pixel. Reach for this when a region you expected to be held is not, or one you expected to clear lingers: it says which of the three is doing it. |
+| **Diagnostics: contour view** | Every pixel **Grow across an interface contour** adds, in yellow. Only drawn while that setting is on. An unclaimed pixel beside a masked one whose colour step is past the boundary is what the growth crosses to, reached out to the **Mask grow radius**. Read it as an upper bound rather than a count: it also lights up pixels the ordinary growth already covered, so some yellow is not the setting's doing, and it misses part of what it does add. Yellow rather than orange, which a firelit scene already looks like. |
 | **Diagnostics: depth normals** *(depth check only)* | White where the surface faces up or down — the floor and ceiling, which depth motion cannot see on a walk — and black where it faces the way you walk. |
 | **Diagnostics: levels outside the mask** *(compute only)* | On, the darkest and lightest levels in the bottom-right corner come only from pixels the mask does not cover, so a HUD or a letterbox bar cannot set them. Off, they are the whole frame's, which is the pair the saturation test looks at. |
 
@@ -181,6 +183,10 @@ time:
 
 - **Semi-transparent interface is never protected.** If the world shows through an element, those pixels
   keep changing and never look still. This is the one case where a hand-painted mask does better.
+- **Text over live world with nothing masked beside it.** **Grow across an interface contour** fills an
+  element's own edge out from the mask beside it, so a glyph drawn straight over moving scenery — with no
+  still, masked pixel near the stroke — still goes unprotected. It closes the edge of an element that has
+  any bit-stable part, and does nothing where the whole thing moves.
 - **A quiet interior with nothing moving.** Nothing in view animates, so a wall that never moves is
   indistinguishable from a HUD. The shader adds nothing to the mask while the world is stopped,
   so a stopped scene can only keep what it already had, or lose it.

@@ -27,7 +27,7 @@ store/restore pattern and the anti-bloom suppression belongs to Kaiser (UIDetect
 | `tools/pyproject.toml` | The `uv` project the check runs under, deliberately inside `tools/`. |
 | `README.md` | End-user guide: placement order, how to tune, what it cannot do. |
 | `LICENSE` | MIT, with the credit line for the concept, the store/restore pattern and the anti-bloom pass. |
-| `docs/core-model.md` | How the mask is decided: the verdict, the hold, the move memory, the clip exclusion, admission, retention, the isolation gate, the arithmetic. |
+| `docs/core-model.md` | How the mask is decided: the verdict, the hold, the move memory, the clip exclusion, admission, retention, the isolation gate, the contour crossing, the arithmetic. |
 | `docs/compute-path.md` | What `AutoMaskCompute=1` changes: the compute passes, histogram, auto-deadband, drift channel, pass order. |
 | `docs/verification.md` | The compile check's design, the toolchain, the prose budget, the scenarios that need a game, and the screenshot evidence path. |
 | `docs/editing-conventions.md` | The reasoning behind the prose budget, the uniform annotations, the panel categories, the target-FPS definition and the reset step. |
@@ -69,8 +69,8 @@ loading both means one reads a frame the other has already written into. The use
 the shader policing it at runtime, and `README.md` covers it for them.
 
 **Read `docs/core-model.md` before changing the verdict, the hold, the move memory, the clip exclusion,
-admission, retention, the isolation gate or the accumulator's arithmetic.** Its load-bearing properties,
-each reasoned there in full:
+admission, retention, the isolation gate, the contour crossing or the accumulator's arithmetic.** Its
+load-bearing properties, each reasoned there in full:
 
 - **Coverage, not magnitude**, is the statistic: the share of each block whose pixels changed at all.
 - The frame sliders are **durations**. The verdict step is fixed at 0.5 and a frame count is converted
@@ -90,6 +90,9 @@ each reasoned there in full:
   kept through a change via a walked reach on both axes), and **the isolation gate** (downstream — a
   masked pixel is kept only while enough still pixels surround it). Each owns no pass, shader or target,
   so each ships off as a live checkbox.
+- **The contour crossing carries no verdict-level term**: `AutoMaskContour` lifts the closing's luma
+  bound at a tap the mask itself claims, so an element's own rim fills out from the claim beside it, and
+  the crossed pixel is growth rather than a claim. Bounded by the grow radius; off, nothing changes.
 
 `docs/compute-path.md` holds what `AutoMaskCompute=1` swaps in: the exact motion count, the change-size
 histogram and auto-deadband, the drift channel, and the pass order inside `AutoMask`. The pixel path
@@ -129,8 +132,8 @@ carries no drift channel.
   target. Values tuned by watching stay live sliders. `AutoMaskTargetFPS` is a further definition but
   not a structural switch; see `docs/editing-conventions.md`.
 - **A feature with a pass, a shader or a target of its own gets a definition; a branch inside an
-  existing pass gets a live checkbox** carrying `ui_category_toggle`. Admission, retention and the
-  isolation gate are checkboxes on this rule.
+  existing pass gets a live checkbox** carrying `ui_category_toggle`. Admission, retention, the
+  isolation gate and the contour crossing are checkboxes on this rule.
 - **Every switch setting is a shipped variant, and off is a default rather than an exemption.** ReShade
   exposes each definition in the UI, so all sixteen combinations can load, and a feature that exists
   only in an on-build still costs that build's frame. Weigh a change against the variant it lands in,
@@ -143,12 +146,16 @@ carries no drift channel.
 - The **isolation gate is a live checkbox, not a definition**, and its radius is its own setting
   (`AutoMaskIsolation`) rather than the closing radius: shape and evidence are different questions.
   See `docs/core-model.md` and `docs/editing-conventions.md`.
+- The **contour crossing is a live checkbox, not a definition** (`AutoMaskContour`), a branch inside the
+  two closing passes that lifts the luma bound only at a claimed tap, so a crossed pixel stays growth.
+  See `docs/core-model.md`.
 - The **tile map instrument was removed, and it is not a candidate to restore.** See
   `docs/ui-isolation-options.md` §6 and `docs/performance_diagnostics.md` §3.
-- The **confidence view** and the **provenance view** are per-pixel instruments that own no pass,
-  target or definition; the **step readout** is a corner marker guarded by `AutoMaskCompute` and
-  `AutoMaskAutoStep`, and the **level readout** by `AutoMaskCompute` and `AutoMaskDiagnostics`. See
-  `docs/performance_diagnostics.md` §5–§7 and `docs/ui-isolation-options.md` §5.5.1.
+- The **confidence view**, the **provenance view** and the **contour view** are per-pixel instruments
+  that own no pass, target or definition; the **step readout** is a corner marker guarded by
+  `AutoMaskCompute` and `AutoMaskAutoStep`, and the **level readout** by `AutoMaskCompute` and
+  `AutoMaskDiagnostics`. See `docs/performance_diagnostics.md` §5–§7 and §9, and
+  `docs/ui-isolation-options.md` §5.5.1.
 - The frame's cost and each landed saving are accounted in `docs/performance.md`,
   `docs/performance-openings.md`, `docs/performance_compute.md` and `docs/performance_diagnostics.md`.
   Read the relevant entry before reopening a fold; the ones that shape code include the closing's luma

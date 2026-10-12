@@ -1,8 +1,9 @@
 # The core model
 
 How the mask is decided. Read this when a change touches the per-pixel verdict, the one-sided hold, the
-move memory, the clip exclusion, admission, the isolation gate, or the arithmetic the accumulator runs
-on. The rule index is `AGENTS.md`, and the compute path's own machinery is `docs/compute-path.md`.
+move memory, the clip exclusion, admission, the contour crossing, the isolation gate, or the arithmetic
+the accumulator runs on. The rule index is `AGENTS.md`, and the compute path's own machinery is
+`docs/compute-path.md`.
 
 Two techniques, `AutoMask` first and `AutoMask_Restore` last, and this shader is an alternative to
 `UIDetectMulti` rather than a companion — `AGENTS.md` carries both rules and the reason for each.
@@ -299,6 +300,50 @@ block's interior are rescued at isolation `3`. Tuning the door therefore means s
 enough that the gate has a thin stroke to judge. It is a live checkbox (`AutoMaskIsolated`), by the same
 rule as admission: it owns no pass, shader or target, riding in the two the closing already has.
 
+### The contour crossing, the luma bound's certified exception
+
+The closing's luma bound is what stops the grow radius at the HUD's own edge, and the HUD's edge is often
+exactly where the mask should reach: a white glyph on dark ground is a ~180-level step, so
+`AutoMaskEdgeKeep` refuses it and the closing covers only what it can reach by walking *along* a stroke
+whose luma is uniform. `AutoMaskContour` lets the growth **cross** that bound at a tap the mask itself
+claims.
+
+**The claim is the certification, and it is not a colour reading.** `texAutoAccumB.r` crosses 0.5 only
+after a pixel has held still for `AutoMaskRise` frames, so the tap has repeated in place for the
+accumulator's whole window — the persistence test `docs/ui-isolation-options.md` §5.2 names. Both closing
+passes already hold that value: `PS_DilateH` reads the tap's own verdict, and `PS_DilateV` reads the claim
+the horizontal pass published in `texAutoDilate`'s `.b`, this frame, so the two axes cannot skew. **The
+lift is bounded by `inRange` in both passes**, so the grow radius still sets how far the crossing reaches
+and at **Mask grow radius 0** nothing is added.
+
+A crossed pixel is **growth, not a claim**: it publishes `AUTOMASK_ALPHA_GROWTH` (0.6), so it reads blue in
+the provenance view, stays under the 0.75 the retention fringe door seeds on, and cannot seed a hold. The
+crossing is a branch inside the two closing passes, so it owns no pass, target or definition and ships as
+a live checkbox — the rule admission, retention and the isolation gate follow.
+
+The luma bound therefore governs only **unclaimed** taps once the box is on, and where a claim is inside
+the radius it governs nothing at all: an element's own anti-aliased rim fills out from the claim beside it,
+and the mask becomes **the claimed set dilated by the grow radius** — exactly, where the world beside the
+claim is a hard luma step. One isolated claim at a 255-level step masks 9, 25 and 49 px at grow radius 1, 2
+and 3, a square whose side is twice the radius plus one, against 1 px with the box off and no mismatch
+against a square dilation at any radius; a world whose own luma comes within `AutoMaskEdge` of the claim
+leaves that square's corners out. Sweeping `AutoMaskEdge` from 0 to 255 then moves 59.5 % of masked pixels
+with the box off and only 7.7 % with it on, which is the same statement from the other side: the bound has
+lost its authority wherever a claim sits within the radius.
+
+**Which is a cliff, not a falloff, and that is why the crossing is not the grow radius by another name.**
+Below `AutoMaskEdge` the plain grow radius already covers the contour and the crossing adds nothing —
+raising the radius is the whole answer there. Above it the plain grow radius reaches nothing at **any**
+radius: the same 11×11 claimed plate against dark world stays 11 px wide at grow radius 1 and at grow
+radius 3 alike, while the box on at radius 1 differs from the box off at radius 3 by 48 px. The two
+mechanisms split the domain, and only the crossing crosses. Its reach is the grow radius a side at most —
+2, 4 and 6 px per axis at grow radius 1, 2 and 3 — since only the horizontal pass crosses to a tap on its
+own axis, while the vertical pass crosses to a published claim and never to that growth.
+
+What it cannot do is certify a contour with no claim beside it: a glyph drawn over live world is never
+claimed, so nothing near its stroke certifies a crossing and it goes unprotected as before — that is
+`README.md`'s *What it can't do*.
+
 ## The `.fx` constraints that shape the design
 
 - **A render target cannot be read while it is written.** So the accumulator has to **ping-pong**: read
@@ -322,6 +367,10 @@ These are inherent to the signal, not tuning problems, and belong in the README:
 
 - **Semi-transparent UI is never protected.** Where the world shows through, the pixel is not stable and
   never accumulates. Those elements stay with `UIDetectMulti`, which uses authored masks.
+- **Thin interface over live world is never protected, even with the contour crossing.** A glyph drawn
+  straight over moving scenery is never claimed — it is an anti-aliased blend of glyph and scene — so
+  nothing beside its stroke certifies a crossing and it gains nothing. The crossing closes an element's
+  own edge only where the element has a bit-stable part to grow out from.
 - **A quiet interior with no ambient animation can accumulate.** Standing still facing a wall or a closed
   door, nothing in frame moving, means the wall holds still. The world-drawn premise closes this rather
   than bounding it: a scene that never goes live never hands out a rise, and since stillness cannot repay

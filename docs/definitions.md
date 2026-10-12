@@ -43,6 +43,19 @@ here — `bank`, `gate`, `hold`, `motion` — both are listed under it.
   the setting cannot silently switch the filter off, and capped at `AUTOMASK_DILATE_MAX` because it rides
   the closing's loop — so raising it costs no pass or target, though its width sets how far that loop
   runs.
+- **contour crossing / `AutoMaskContour`** — the luma bound's certified exception: the grow radius may
+  **cross** `AutoMaskEdge` at a tap `texAutoAccumB` already claims, so an element's own anti-aliased rim
+  fills out from the claim beside it. The claim is the certification — the tap has held still for the rise
+  — so a contour with no claimed pixel beside it, thin interface over live world, is not crossed. A
+  crossed pixel is **growth, not a claim**: it publishes `AUTOMASK_ALPHA_GROWTH`, so retention cannot rest
+  on it. Bounded by `inRange`, so the grow radius still sets its reach and at 0 it adds nothing. With the
+  box on the bound governs only taps with **no claim inside the radius**, so where a claim is within it the
+  mask is the claimed set dilated by the grow radius — exactly, where the world beside the claim is a hard
+  luma step: one isolated claim at a 255-level step measures 9, 25 and 49 px at grow radius 1, 2 and 3, a
+  square whose side is twice the radius plus one. That is what makes the crossing the grow radius's
+  complement rather than a second way to do its job: below `AutoMaskEdge` the plain radius already covers
+  the contour and the crossing adds nothing, while above it the plain radius reaches nothing at any
+  radius. A live checkbox in `AutoMask`, off by default (`docs/core-model.md`).
 - **text box / `__UNIFORM_INPUT_FLOAT1`** — the widget `AutoMaskDensity` uses (`ui_type = "input"`): a
   typed field rather than a track, so a share can be set exactly. The other uniform in its category is a
   slider; the widget family follows what the value means.
@@ -158,6 +171,15 @@ here — `bank`, `gate`, `hold`, `motion` — both are listed under it.
   plain the mask does not cover it. It reads the accumulator and the published alpha the restore already
   fetches, so it owns no pass or target, and it is the reading the confidence view cannot give because
   that view is upstream of retention (`docs/performance_diagnostics.md` §6).
+- **contour view** — `UIDebugContour`, diagnostics only: every pixel the contour crossing adds, in one
+  flat yellow hue, **drawn only while `AutoMaskContour` is on**. A pixel not itself claimed, with a
+  claimed cross neighbour within `AutoMaskDilate`, whose luma step to that neighbour exceeds
+  `AutoMaskEdge`. Its taps follow the grow radius the crossing is bounded by, so the view agrees with the
+  crossing wherever the radius is set — though it reads the four cross directions only, so it under-draws
+  the diagonal fringe the crossing's two passes carry. **It is an upper reading of the population rather
+  than a count of the crossing**: it also lights pixels the plain luma-bounded grow already covered, and it
+  misses the diagonal fringe. A square yellow block around an isolated hard-stepped claim is the expected
+  reading, not a fault — the rule's square dilation (`docs/performance_diagnostics.md` §9).
 - **bank** — two senses, told apart by the object. Of *scenery*: wrongly taken into the mask as
   interface, i.e. kept protected because neither comparison caught it — "the sky is banked". Of a *cost*
   or *debt*: accrued — "the debt it banks". Both are about laying something away
@@ -302,6 +324,7 @@ readings.
 | `AutoMaskDepthFOV` | Camera field of view (degrees) | The vertical fov the surface orientation is reconstructed with, so surfaces a walk cannot move can be left out of the depth reading; a wrong value tilts it rather than changing which surfaces those are. |
 | `AutoMaskDilate` | Mask grow radius | How far the mask is grown to close anti-aliased edges and thin text. |
 | `AutoMaskEdge` | Luma step counted as a boundary | The luma difference, 0–255, past which that growth stops. |
+| `AutoMaskContour` | Grow across an interface contour | Whether the growth may cross that boundary at a tap the mask already claims, so an element's own rim fills out from the claim beside it. |
 | `AutoMaskDrift` | Drift horizon (seconds) | The drift average's memory, in seconds; `0` turns the comparison off. |
 | `AutoMaskNeighbour` | Stop specks entering the mask | Whether a pixel with no claimed neighbour earns at half rate, so a region starts only from a pixel still for twice the rise. |
 | `AutoMaskEps` | RGB step counted as a change | The deadband in whole levels out of 255; decides only whether a pixel moved. Last row of `AutoMask`, so it sits above the group that measures it. |
@@ -373,7 +396,9 @@ readings.
   its taps by that stored luma, so the frame is read for it once rather than twice. `PS_DilateH` also
   carries both ping-pong back-edges, and `PS_DilateV` writes next frame's history — the frame it was
   drawn over with the settled mask in the alpha — so neither the copies nor the store are passes of
-  their own.
+  their own. With the contour crossing on, the bound is lifted at a claimed tap, so the growth crosses to
+  an element's own rim — up to the grow radius per axis, since the growth reaches any claimed pixel within
+  the radius.
 - **opening / the gate's operation** — what the isolation gate does to the mask, but not a plain
   morphology: it is the closing with a count test on top, not a min of the mask over the box. A pixel
   survives when the verdict's own count in its box clears the threshold, so a pixel the closing grew out
