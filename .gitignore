@@ -3,6 +3,9 @@ tools/.work/
 tools/.venv/
 # uv regenerates this on every run; with no dependencies there is nothing to pin.
 tools/uv.lock
+# The endpoint a checkout talks to, with its bearer token: machine-local, never committed.
+# The shape is in tools/fxc-endpoint.example.toml.
+tools/fxc-endpoint.toml
 __pycache__/
 *.pyc
 

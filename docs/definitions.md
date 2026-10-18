@@ -464,6 +464,20 @@ readings.
 - **offline check** — `tools/verify_shaders.py` under `uv run`: it preprocesses and compiles every shader
   variant with `fxc` and reports instruction counts and opcode histograms. The only automated
   verification there is (`docs/verification.md`).
+- **transport** — how the offline check reaches the compiler. **Local** runs `fxc.exe` on this host;
+  **remote** sends the same two operations to `tools/fxc_endpoint.py`, selected by `AUTOMASK_FXC_URL`,
+  `--remote`, or the `.gitignore`d `tools/fxc-endpoint.toml`. Everything the check decides sits above the
+  seam, so the four guards and the instruction-versus-histogram cross-check run whichever transport
+  compiles.
+- **endpoint config** — `tools/fxc-endpoint.toml`, one machine-local file for both ends of the wire:
+  `url` for the check, `fxc`/`host`/`port` for the service, `token` for both. Each side ignores the
+  other's keys; the environment outranks the file on both sides.
+- **endpoint** — the service `tools/fxc_endpoint.py` runs: `GET /v1/identity`, `POST /v1/preprocess`,
+  `POST /v1/compile`, standard library only. It reconstructs the `fxc` argv from a validated request
+  rather than forwarding one, so the only thing it exposes is a compiler call.
+- **compiler identity** — `exe_sha256`, `d3dcompiler_sha256` and the assembly header of the compiler that
+  produced a run. Pinned in `tools/fxc.lock` for the remote transport, because `docs/performance.md`'s
+  figures are bytecode identity and a different compiler would stale them with nothing failing.
 - **`init` / `check`** — the two commands. `init` fetches the pinned ReShade headers; `check` compiles.
   `--pass-list` prints the wiring, `--opcodes` the histogram per shader, `--hashes` the bytecode sha256
   of each entry point.

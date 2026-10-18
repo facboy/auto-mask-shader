@@ -95,7 +95,7 @@ Nothing here is automatically testable, so verification is a review pass plus an
 ## The prose budget, which the same tool refuses
 
 `uv run tools/verify_shaders.py check-docs` reads `README.md`, `AGENTS.md`, `docs/*.md`, the shader sources
-and `tools/verify_shaders.py` itself, and exits non-zero on two things the budget bans. The first is
+and both of `tools/`'s Python files, and exits non-zero on two things the budget bans. The first is
 framing that describes the writing rather than its subject, or restates the sentence before it; the second
 is the stale form of a design's history, because a comment or a doc states what the code does now, not how
 it changed. `--list` prints every phrase with its reason, and `docs/editing-conventions.md` holds the
@@ -116,7 +116,7 @@ reasoning and the exception for a record of an investigation.
   and the stale-form lists are exercised the same way.
 - **The same run covers the source half of the budget**, which the phrase list alone cannot: a comment
   block longer than `COMMENT_BLOCK_MAX` (4 lines) is refused in any `Shaders/*.fx` or `*.fxh`, in
-  `tools/verify_shaders.py`'s comments and docstrings, and in a doc — the shader's `//` runs, the Python
+  `tools/`'s Python comments and docstrings, and in a doc — the shader's `//` runs, the Python
   file's comment and docstring blocks alike. Adjacent `//` lines are one block, so wrapping a comment
   lengthens it rather than spreading it; the credit block at the head of the shader is exempt by its
   `////...` fence, and `prose-ok` inside a block skips it.
@@ -126,10 +126,15 @@ reasoning and the exception for a record of an investigation.
 
 ## The toolchain, which is not obvious
 
-The compile check needs `fxc.exe`, which is a Windows binary run under WSL:
+The compile check needs `fxc.exe`, which is a Windows binary. It reaches the compiler through one of two
+transports: the local one runs `fxc.exe` on this host, and the remote one asks `tools/fxc_endpoint.py` to
+run it, so the check works from a host with no Windows drive and no interop.
 
-- It is looked up as `$FXC`, then `shutil.which("fxc.exe")`, then the newest
-  `/mnt/c/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe`.
+**The local transport**, which is the default:
+
+- It is looked up as `$FXC`, then the config file's `fxc` key, then `shutil.which("fxc.exe")`, then
+  the newest `/mnt/c/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe`. A `fxc` the file names but
+  which is not a file fails loudly instead of falling through to the kit scan, and `$FXC` overrides it.
 - Paths are translated with `wslpath -w` before being handed to `fxc`.
 - The source must be preprocessed with these defined, because ReShade injects them and `fxc` will not
   compile without them. `Shaders/AutoMask.fxh` and the shader are both copied into `tools/.work/` first,
@@ -151,6 +156,65 @@ The compile check needs `fxc.exe`, which is a Windows binary run under WSL:
   `// Approximately N instruction slots used` in the assembly, and that count is cross-checked against
   the opcode histogram so a parsing miss cannot look like a pass. The compile's warning output is read
   too, because that is the same text ReShade puts in the log it shows at load.
+
+**The remote transport**, selected by `AUTOMASK_FXC_URL`, `--remote URL` or a machine-local
+`tools/fxc-endpoint.toml`, with the bearer token beside the URL:
+
+- **One file serves both ends of the wire.** `tools/fxc-endpoint.toml` carries `url` (the check's),
+  `fxc`, `host` and `port` (the service's) and `token` (both), each side ignoring the other's keys. It is
+  read only when no variable names an endpoint, so a sandbox needs no exported variables. Precedence for
+  the transport is `--remote`, then `AUTOMASK_FXC_URL`/`AUTOMASK_FXC_TOKEN`, then the file, then this
+  host's `fxc`; the environment wins so one shell can point elsewhere without editing a file other runs
+  read. A key of another name is refused rather than ignored, and a malformed file is a loud failure.
+  `tools/fxc-endpoint.example.toml` shows the shape, and the real file is `.gitignore`d because the token
+  is a credential. `--config PATH` and `--lock PATH` read files kept outside the checkout, which is
+  how a test or a second endpoint avoids the real ones.
+- **The endpoint runs as a uv script.** `uv run tools/fxc_endpoint.py` (or the file directly, by its
+  `#!/usr/bin/env -S uv run --script` shebang) starts it with no install step, on the inline PEP 723
+  metadata both `tools/` scripts carry. There is no `uv tool install`: that wants a buildable package,
+  which would put a build system in a repo that deliberately has none, and buys nothing over a script
+  with no dependencies.
+- The client sends bytes, never an argv: `POST /v1/preprocess` carries the prelude and the includes, and
+  `POST /v1/compile` carries the stripped source and the entry names. `GET /v1/identity` reports the
+  compiler. One request per variant, not one per entry point.
+- The endpoint reconstructs the two invocations itself — `/T` from `{ps_5_0, cs_5_0}`, `/E` from
+  `^\w+$`, the job directory as both `cwd` and the only `/I`, no `/D` and no forwarded flag — so it can
+  reach exactly what the check asks for and nothing else the host could run. It refuses an uploaded file
+  whose `#include` is absolute, carries a drive letter or a `..`, and every `input_sha256` that does not
+  match the bytes received.
+- Everything the check reports is re-derived locally from the returned `asm` and `bin` — the instruction
+  count, the histogram, the warning split and the hash. A wrong endpoint would have to emit
+  self-consistent assembly, a slot count and a histogram that agree, which is close to being `fxc`.
+- Both transports write `PS_*.asm` and `PS_*.bin` into `tools/.work/`, so the assembly a
+  `docs/performance*.md` table was read from is there whichever transport produced it.
+- A refused request, an unreachable endpoint, a response over the 32 MiB cap and a mismatched digest are
+  each a `FAIL --` line and a non-zero exit; a transport error that is not a compile failure is retried
+  once. Remote never falls back to local, because a run must not report a compiler it did not name.
+- **The compiler is pinned** in `tools/fxc.lock` — `exe_sha256`, `d3dcompiler_sha256` and `asm_header` —
+  and `check --hashes` through the endpoint compares the two digests against `/v1/identity`, exiting
+  non-zero with both values on a mismatch. The hashes in `docs/performance.md` are bytecode identity, so a
+  different compiler would stale them with nothing failing. Only the remote transport is pinned: the SDK
+  version does not change whether a shader compiles, so a local mismatch would annoy without buying
+  anything. `asm_header` is not compared — it is the echo beside the digests, so a reader can see which
+  compiler a run used.
+- **Both transports read `asm_header` the same way**: a one-line probe shader is compiled and the
+  `// Generated by ...` line is taken from the resulting assembly. `fxc /help` prints a different string,
+  so using it locally would have made one field mean two things. `init` prints the three lock lines ready
+  to paste, under the lock's own key names.
+- The endpoint is a process, not an image: it runs where the operator puts it and under whatever
+  isolation they choose, and `tools/fxc_endpoint.py` narrows what `fxc` can read rather than replacing a
+  sandbox.
+- **Transport equality is the acceptance gate for the remote path and it is still pending.** The
+  evidence is one shader revision compiled both ways on a machine that has `fxc` *and* the endpoint:
+  `check --hashes --opcodes` locally, the same with `AUTOMASK_FXC_URL` set, and a diff of the two
+  reports over all 82 entry points — identical instruction counts, histograms and `bytecode_sha256`.
+  The ten loud-failure cases are re-exercised through the remote transport in the same sitting, since a
+  transport that swallowed a non-zero exit would defeat all ten at once. Record the identity of both
+  hosts here when it is run. If the hashes differ, the remote ones become a separately recorded baseline
+  with the reason rather than a silent second truth.
+- The remote path itself was exercised against a contract double — a local server returning canned
+  `asm`/`bin` — which pins the request shape, the response mapping, the identity check and every
+  `FAIL --` line. It cannot prove bytecode equality, because that needs the compiler under test.
 - ReShade's compute dialect is not HLSL: `storage2D`/`storage1D`/`storage3D` objects, the group and
   memory barriers, and the `atomic*` family are its own surface vocabulary, and ReShade's own codegen
   translates them (`RWTexture*`, `GroupMemoryBarrierWithGroupSync()`, `Interlocked*`) before handing the

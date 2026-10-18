@@ -1,0 +1,26 @@
+# Copy to tools/fxc-endpoint.toml, which is .gitignore'd, and set token.
+#
+# One file, both ends of the wire: the server reads `fxc`, `token`, `host` and
+# `port`, the check reads `url` and `token`, each ignoring the other's keys.
+# Only the token has to agree. `--config PATH` on either command reads a file
+# kept outside the checkout. Both scripts run as uv scripts, so there is no
+# install step: `uv run tools/fxc_endpoint.py` and `uv run tools/verify_shaders.py check`.
+#
+# The environment wins over this file on both sides: `$FXC` and
+# `AUTOMASK_FXC_TOKEN` for the server, `--remote` and `AUTOMASK_FXC_URL` /
+# `AUTOMASK_FXC_TOKEN` for the check. The token is a credential: never
+# committed, never printed, never written into tools/fxc.lock.
+
+[fxc]
+# The check's side: host.docker.internal is the host, from a container on it.
+url = "http://host.docker.internal:8080"
+
+# The server's side: the fxc.exe it runs. `$FXC` overrides it.
+fxc = "C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\fxc.exe"
+
+# 0.0.0.0 is what lets a container reach it; 127.0.0.1 is host-only.
+host = "0.0.0.0"
+port = 8080
+
+# The bearer credential. Both sides must carry the same value.
+token = ""

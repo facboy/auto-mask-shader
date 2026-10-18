@@ -24,6 +24,9 @@ store/restore pattern and the anti-bloom suppression belongs to Kaiser (UIDetect
 | `Shaders/AutoMask.fx` | The shader: uniforms, render targets, pixel shaders, two techniques. |
 | `Shaders/AutoMask.fxh` | The shared verdict arithmetic both accumulators call, and nothing else. A **code** header. |
 | `tools/verify_shaders.py` | Offline compile-and-cost check, and the prose-budget check for the docs. |
+| `tools/fxc_endpoint.py` | The remote compiler service: the same two operations, standard library only, argv reconstructed server-side. |
+| `tools/fxc.lock` | The pinned compiler identity the remote `--hashes` run compares against. |
+| `tools/fxc-endpoint.example.toml` | The shape of the `.gitignore`d `tools/fxc-endpoint.toml` that both ends of the wire read: `url`, `fxc`, `host`, `port`, `token`. |
 | `tools/pyproject.toml` | The `uv` project the check runs under, deliberately inside `tools/`. |
 | `README.md` | End-user guide: placement order, how to tune, what it cannot do. |
 | `LICENSE` | MIT, with the credit line for the concept, the store/restore pattern and the anti-bloom pass. |
@@ -177,6 +180,17 @@ Nothing here is automatically testable, so verification is a review pass plus an
   prints the wiring, `--opcodes` the histogram per shader, `--hashes` the bytecode sha256 of each entry
   point. Keep `tools/.work/` out of commits; `pyproject.toml` lives in `tools/` so `uv run` finds it from
   the repo root.
+- **The check runs either transport, and local is the default.** Local runs this host's `fxc.exe`;
+  `AUTOMASK_FXC_URL` (with `AUTOMASK_FXC_TOKEN`) or `--remote URL` sends the same two operations to
+  `tools/fxc_endpoint.py` instead, for a host with no Windows drive. The `.gitignore`d
+  `tools/fxc-endpoint.toml` supplies `url`/`token` and also `fxc`/`host`/`port` for the service, which
+  reads the same file; the environment wins over it on both sides. Remote never falls back to local, and
+  every transport failure is a `FAIL --` line. Do not make remote the default: it exists so a sandbox can
+  verify, not so the ordinary run changes.
+- **The remote transport's compiler is pinned** in `tools/fxc.lock`, and `check --hashes` through it
+  exits non-zero on a mismatch rather than warning — the recorded hashes are bytecode identity, so a
+  different compiler would stale `docs/performance*.md` silently. The local path is deliberately not
+  pinned. See `docs/verification.md`.
 - The check compiles **sixteen variants** — `AutoMaskAntiBloom` and `AutoMaskDiagnostics` each at 0 and
   1, crossed with `AutoMaskCompute` and `AutoMaskDepthMotion` at 0 and 1 — because a `#if` guard can
   drop a pass from a technique body.

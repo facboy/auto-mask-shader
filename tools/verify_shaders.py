@@ -13,9 +13,11 @@ is compiled -- so the way to get real bytecode out is to preprocess the file,
 drop those two constructs and hand the result to fxc, entirely in a scratch copy
 under tools/.work/. The repository files are never modified.
 
-The check is dual-host: it runs from WSL and natively on Windows alike, because
-it needs fxc.exe, which is a Windows binary. Under WSL the paths cross the
-boundary through wslpath; natively everything already speaks Windows.
+The compiler sits behind a transport. Locally it runs fxc.exe, a Windows binary
+reached from WSL through wslpath or on Windows natively; remotely it sends the
+same two operations to tools/fxc_endpoint.py, selected by AUTOMASK_FXC_URL.
+Everything the check decides -- the dialect strip and its guards, the pass parse,
+the instruction-versus-histogram cross-check -- stays above that seam.
 
     uv run tools/verify_shaders.py init         # fetch the pinned headers
     uv run tools/verify_shaders.py check        # compile every entry point
@@ -81,21 +83,40 @@ Eight properties are deliberate and must survive any change to this file:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tokenize
+import tomllib
+import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 REPO = Path(__file__).resolve().parent.parent
 SHADERS = REPO / "Shaders"
-WORK = REPO / "tools" / ".work"
+TOOLS = REPO / "tools"
+WORK = TOOLS / ".work"
+
+# The compiler of record the remote transport is pinned to, and the largest response
+# the client will decode: a variant's whole assembly set is far under a MiB.
+LOCK = TOOLS / "fxc.lock"
+# The endpoint this host talks to, when no environment variable names one: a
+# machine-local file, `.gitignore`d, so the token never enters a commit. The same
+# file the endpoint reads, so each key belongs to whichever side uses it.
+ENDPOINT_CONFIG = REPO / "tools" / "fxc-endpoint.toml"
+ENDPOINT_KEYS = frozenset(("url", "token", "fxc", "host", "port"))
+MAX_RESPONSE = 32 * 1024 * 1024
+# One request carries a variant's entries, so the ceiling has to cover the endpoint's
+# 60-second per-compile timeout multiplied by the entries in a batch.
+REQUEST_TIMEOUT = 900
 
 # Pinned so the evidence is reproducible: crosire/reshade-shaders @ main.
 HEADER_COMMIT = "6db142b4b1a05c764222e5b0bd9a644b7ccfe1dc"
@@ -350,12 +371,61 @@ class EntryPoint(NamedTuple):
     kind: str
 
 
+class CompilerIdentity(NamedTuple):
+    """What a transport reports about the compiler it runs.
+
+    `asm_header` is the only version string fxc offers, read off a compiled
+    artifact; the two hashes are the property that actually decides codegen.
+    """
+
+    exe_sha256: str
+    d3dcompiler_sha256: str
+    asm_header: str
+
+
+class EntryResult(NamedTuple):
+    """One entry point's outcome, as `cmd_check` prints it.
+
+    `status` is `ok` or `error`; the four fields after it are only meaningful on
+    an `ok`, and `error` only on an `error`. A failed entry never carries a hash,
+    because a missing hash would compare equal to another missing one.
+    """
+
+    status: str
+    instructions: int | None
+    histogram: dict[str, int]
+    bytecode_sha256: str | None
+    warnings: list[str]
+    error: str | None
+
+
+def entry_error(why: str) -> EntryResult:
+    """A failed entry point, with no count, histogram, hash or warnings."""
+    return EntryResult("error", None, {}, None, [], why)
+
+
+class Compiler(Protocol):
+    """The two operations every transport provides, and nothing else.
+
+    The argv is never shipped: the local implementation spells it for fxc, the
+    remote one asks the endpoint to reconstruct it. Everything above this seam
+    is transport-blind.
+    """
+
+    def identity(self) -> CompilerIdentity: ...
+
+    def preprocess(self, source: Path, definitions: dict[str, str]) -> str: ...
+
+    def compile(self, stripped: str, entries: list[EntryPoint]) -> dict[str, EntryResult]: ...
+
+
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def find_fxc() -> Path:
-    """Locate fxc.exe: $FXC, then PATH, then the newest Windows Kits SDK.
+def find_fxc(config_path: Path) -> Path:
+    """Locate fxc.exe: $FXC, then the config file's `fxc` key, then PATH, then the
+    newest Windows Kits SDK.
 
     The lookup is host-agnostic and runs under WSL and natively on Windows
     alike: the kits sit behind /mnt/c under WSL and behind C:\\ natively, and
@@ -373,9 +443,15 @@ def find_fxc() -> Path:
     HLSL is well-formed and the passes are wired as documented. It does not mean
     ReShade will accept it, and no installed fxc can tell you the difference.
     """
-    for candidate in (os.environ.get("FXC"), shutil.which("fxc.exe")):
+    configured = endpoint_config(config_path).get("fxc")
+    for candidate in (os.environ.get("FXC"), configured, shutil.which("fxc.exe")):
         if candidate and Path(candidate).is_file():
             return Path(candidate)
+    if configured:
+        # Reached only when it was the one that should have answered, so a stale
+        # path is reported rather than silently skipped for the kit scan.
+        fail("%s names fxc %r, which is not a file; fix it, or set $FXC to override it"
+             % (shown(config_path), configured))
     kits_found = []
     for root in KITS:
         kits = Path(root)
@@ -383,7 +459,8 @@ def find_fxc() -> Path:
             kits_found += [p / "x64" / "fxc.exe" for p in kits.iterdir()
                            if (p / "x64" / "fxc.exe").is_file()]
     if not kits_found:
-        fail("fxc.exe not found; set $FXC to its path (needs the Windows SDK)")
+        fail("fxc.exe not found; set $FXC to its path, or put it in [fxc] fxc in %s "
+             "(needs the Windows SDK)" % shown(config_path))
     kits_found.sort(key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.parent.name)])
     return kits_found[-1]
 
@@ -402,8 +479,8 @@ def windows_path(path: Path) -> str:
     return out.stdout.strip()
 
 
-def run_fxc(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run([str(FXC)] + args, cwd=WORK, capture_output=True,
+def run_fxc(exe: Path, args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run([str(exe)] + args, cwd=WORK, capture_output=True,
                           text=True, errors="replace")
 
 
@@ -418,6 +495,353 @@ def fail(why: str) -> None:
     could not read.
     """
     sys.exit("FAIL -- " + why)
+
+
+def read_asm(text: str, entry: EntryPoint, bytecode_sha256: str | None = None,
+             warnings: list[str] | None = None) -> EntryResult:
+    """The instruction count and opcode histogram of one entry point's assembly.
+
+    Transport-blind: both implementations hand it the assembly bytes they
+    produced, so the endpoint cannot fake a pass by reporting numbers of its own.
+    """
+    match = INSTRUCTION_COUNT.search(text)
+    histogram: dict[str, int] = {}
+    # fxc's slot count covers executable instructions only, so dcl_* is excluded
+    # here too -- otherwise the cross-check trips on a purely definitional gap.
+    body = text.split(PROFILES[entry.kind], 1)[-1]
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith("//") or line.startswith("dcl_"):
+            continue
+        opcode = line.split()[0].split("_")[0]
+        histogram[opcode] = histogram.get(opcode, 0) + 1
+    instructions = int(match.group(1)) if match else None
+    # Two independent readings of the same shader, so a broken parse cannot
+    # masquerade as a clean result.
+    if instructions is None:
+        return entry_error("no instruction count in the assembly for %s" % entry.name)
+    if sum(histogram.values()) != instructions:
+        return entry_error("histogram sums to %d but fxc reports %d instructions"
+                           % (sum(histogram.values()), instructions))
+    return EntryResult("ok", instructions, dict(sorted(histogram.items())),
+                       bytecode_sha256, list(warnings or ()), None)
+
+
+def asm_header(text: str) -> str:
+    """The `Generated by ...` line fxc writes at the top of every assembly."""
+    match = re.search(r"^// Generated by (.+)$", text, re.M)
+    return match.group(1).strip() if match else ""
+
+
+# A one-line shader compiled only to make fxc write an assembly whose header can be
+# read. `fxc` has no `--version`, and `/help` prints a different string from the one
+# the assembly carries, so the probe is what keeps this field meaning one thing
+# across both transports.
+PROBE = "float4 PS_Probe() : SV_Target { return float4(0, 0, 0, 0); }\n"
+
+
+def probe_header(exe: Path) -> str:
+    """The assembly header of `exe`, from one trivial compile in a scratch directory."""
+    with tempfile.TemporaryDirectory() as jobdir:
+        job = Path(jobdir)
+        (job / "probe.fx").write_text(PROBE, encoding="utf-8", newline="\n")
+        try:
+            run = subprocess.run([str(exe), "/Gec", "/T", "ps_5_0", "/E", "PS_Probe",
+                                  "/I", str(job), "probe.fx", "/Fc", "probe.asm",
+                                  "/Fo", "probe.bin"],
+                                 cwd=job, capture_output=True, text=True,
+                                 errors="replace", timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if run.returncode != 0 or not (job / "probe.asm").is_file():
+            return ""
+        return asm_header((job / "probe.asm").read_text(encoding="utf-8", errors="replace"))
+
+
+def d3dcompiler_path(exe: Path) -> Path | None:
+    """The `d3dcompiler_47.dll` the loader binds: beside the exe, then the system copies."""
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    for candidate in (exe.with_name("d3dcompiler_47.dll"),
+                      system / "System32" / "d3dcompiler_47.dll",
+                      system / "SysWOW64" / "d3dcompiler_47.dll"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def dll_sha256(exe: Path) -> str:
+    found = d3dcompiler_path(exe)
+    return sha256_file(found) if found else ""
+
+
+def lock_identity(path: Path) -> CompilerIdentity:
+    """The pinned compiler of record, read from `tools/fxc.lock` or `--lock`."""
+    if not path.is_file():
+        fail("%s is missing; the remote transport has no compiler of record to "
+             "compare against" % shown(path))
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    missing = [key for key in ("exe_sha256", "d3dcompiler_sha256") if not values.get(key)]
+    if missing:
+        fail("%s has no %s; record the three lines `init` prints on the host that "
+             "runs the endpoint" % (shown(path), ", ".join(missing)))
+    return CompilerIdentity(values["exe_sha256"], values["d3dcompiler_sha256"],
+                            values.get("asm_header", ""))
+
+
+def check_identity(compiler: Compiler, where: str, path: Path) -> None:
+    """Refuse a hash the pinned compiler did not produce.
+
+    A mismatch is a new decision rather than a warning: `docs/performance.md`'s
+    figures are bytecode identity, so a different compiler would stale every one
+    of them with nothing failing.
+    """
+    pinned = lock_identity(path)
+    found = compiler.identity()
+    for label, want, got in (("fxc.exe", pinned.exe_sha256, found.exe_sha256),
+                             ("d3dcompiler_47.dll", pinned.d3dcompiler_sha256,
+                              found.d3dcompiler_sha256)):
+        if want != got:
+            fail("%s identity mismatch: %s reports %s for %s, %s pins %s; the "
+                 "hashes would not be comparable"
+                 % (label, where, got or "(absent)", label, shown(path), want))
+    print("compiler identity: %s, fxc.exe %s"
+          % (found.asm_header or "(no banner)", found.exe_sha256[:16]))
+
+
+class LocalCompiler:
+    """fxc.exe on this host: the default transport, with the argv as it has always been."""
+
+    def __init__(self, exe: Path) -> None:
+        self.exe = exe
+        self.label = str(exe)
+
+    def identity(self) -> CompilerIdentity:
+        return CompilerIdentity(sha256_file(self.exe), dll_sha256(self.exe),
+                                probe_header(self.exe))
+
+    def preprocess(self, source: Path, definitions: dict[str, str]) -> str:
+        stage_workspace(source, definitions)
+        result = run_fxc(self.exe, ["/P", "preprocessed.i", "/I", windows_path(WORK), "build.fx"])
+        if result.returncode != 0:
+            fail("preprocessing failed: %s" % first_error(result.stdout + result.stderr))
+        return (WORK / "preprocessed.i").read_text(encoding="utf-8", errors="replace")
+
+    def compile(self, stripped: str, entries: list[EntryPoint]) -> dict[str, EntryResult]:
+        path = WORK / "stripped.fx"
+        path.write_text(stripped, encoding="utf-8", newline="\n")
+        # The workspace has to hold the same `stripped.fx` either transport compiles,
+        # so the assembly kept for docs/performance.md matches the run that made it.
+        return {entry.name: self._compile_one(path, entry) for entry in entries}
+
+    def _compile_one(self, stripped: Path, entry: EntryPoint) -> EntryResult:
+        asm = WORK / ("%s.asm" % entry.name)
+        binary = WORK / ("%s.bin" % entry.name)
+        # Never let a previous run's output be mistaken for this run's result.
+        for stale in (asm, binary):
+            stale.unlink(missing_ok=True)
+        result = run_fxc(self.exe, ["/Gec", "/T", PROFILES[entry.kind], "/E", entry.name,
+                                    "/I", windows_path(WORK), stripped.name,
+                                    "/Fc", asm.name, "/Fo", binary.name])
+        log = result.stdout + result.stderr
+        if result.returncode != 0:
+            return entry_error(first_error(log))
+        if not binary.is_file():
+            # Compiling "succeeded" but emitted nothing: refuse to report it as ok.
+            return entry_error("fxc produced no bytecode for %s" % entry.name)
+        warnings = [code for code in WARNING.findall(log)
+                    if int(code[1:]) not in HARNESS_WARNINGS]
+        return read_asm(asm.read_text(encoding="utf-8", errors="replace"), entry,
+                        sha256_file(binary), warnings)
+
+
+class RemoteCompiler:
+    """`tools/fxc_endpoint.py` over HTTP: the bytes go out, the log and assembly come back.
+
+    Every failure is a `FAIL --` line and an exit, never a fallback to the local
+    compiler: a transport that silently fell back would report a result from a
+    compiler the run did not name.
+    """
+
+    def __init__(self, url: str, token: str) -> None:
+        self.url = url.rstrip("/")
+        self.token = token
+        self.label = self.url
+
+    def identity(self) -> CompilerIdentity:
+        answer = self._call("GET", "/v1/identity", None)
+        return CompilerIdentity(str(answer.get("exe_sha256", "")),
+                                str(answer.get("d3dcompiler_sha256", "")),
+                                str(answer.get("asm_header", "")))
+
+    def preprocess(self, source: Path, definitions: dict[str, str]) -> str:
+        stage_workspace(source, definitions)
+        payload = upload_payload({name: path.read_bytes()
+                                  for name, path in preprocess_upload().items()})
+        answer = self._call("POST", "/v1/preprocess", payload)
+        text = decode_field(answer, "preprocessed", "/v1/preprocess")
+        if answer.get("preprocessed_sha256") != hashlib.sha256(text).hexdigest():
+            fail("/v1/preprocess returned bytes that do not hash to the "
+                 "preprocessed_sha256 it reported; the response and the request "
+                 "are not the same job")
+        return text.decode("utf-8", "replace")
+
+    def compile(self, stripped: str, entries: list[EntryPoint]) -> dict[str, EntryResult]:
+        # The source itself is kept beside the assembly, so a reader of
+        # docs/performance.md can see what the run compiled without the endpoint.
+        (WORK / "stripped.fx").write_text(stripped, encoding="utf-8", newline="\n")
+        payload = upload_payload(
+            {"stripped.fx": stripped.encode("utf-8")},
+            {"entries": [{"name": entry.name, "profile": PROFILES[entry.kind]}
+                         for entry in entries]})
+        answer = self._call("POST", "/v1/compile", payload)
+        results = answer.get("results")
+        if not isinstance(results, list):
+            fail("/v1/compile returned no results list")
+        wanted = {entry.name: entry for entry in entries}
+        out: dict[str, EntryResult] = {}
+        for item in results:
+            name = item.get("name")
+            entry = wanted.get(name)
+            if entry is None:
+                fail("/v1/compile returned a result for %r, which was not asked for" % name)
+            for suffix in ("asm", "bin"):
+                (WORK / ("%s.%s" % (name, suffix))).unlink(missing_ok=True)
+            binary = decode_field(item, "bin", "/v1/compile")
+            assembly = decode_field(item, "asm", "/v1/compile")
+            digest = hashlib.sha256(binary).hexdigest()
+            if item.get("bin_sha256") != digest:
+                fail("/v1/compile's bin for %s does not hash to the bin_sha256 it "
+                     "reported; the bytes are not the ones that were compiled" % name)
+            (WORK / ("%s.bin" % name)).write_bytes(binary)
+            (WORK / ("%s.asm" % name)).write_bytes(assembly)
+            if item.get("returncode") != 0:
+                out[name] = entry_error(first_error(str(item.get("log", ""))))
+                continue
+            if not binary:
+                out[name] = entry_error("fxc produced no bytecode for %s" % name)
+                continue
+            warnings = [code for code in WARNING.findall(str(item.get("log", "")))
+                        if int(code[1:]) not in HARNESS_WARNINGS]
+            out[name] = read_asm(assembly.decode("utf-8", "replace"), entry, digest,
+                                 warnings)
+        missing = sorted(set(wanted) - set(out))
+        if missing:
+            fail("/v1/compile returned no result for %s" % ", ".join(missing))
+        return out
+
+    def _call(self, method: str, path: str, payload: dict | None) -> dict:
+        body = None if payload is None else json.dumps(payload).encode("utf-8")
+        for attempt in (1, 2):
+            request = urllib.request.Request(self.url + path, data=body, method=method)
+            request.add_header("Authorization", "Bearer " + self.token)
+            if body is not None:
+                request.add_header("Content-Type", "application/json")
+            try:
+                with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+                    raw = response.read(MAX_RESPONSE + 1)
+            except urllib.error.HTTPError as error:
+                detail = error.read(2048).decode("utf-8", "replace").strip()
+                fail("%s refused by %s: HTTP %d%s" % (
+                    path, self.url, error.code, ": " + detail if detail else ""))
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                # A transport failure is not a compile failure, so it earns one retry;
+                # a flaky link must not read as a shader defect.
+                if attempt == 2:
+                    fail("%s to %s failed twice: %s" % (path, self.url, error))
+                continue
+            if len(raw) > MAX_RESPONSE:
+                fail("%s from %s exceeded the %d-byte response cap"
+                     % (path, self.url, MAX_RESPONSE))
+            try:
+                answer = json.loads(raw)
+            except json.JSONDecodeError:
+                fail("%s from %s returned %d bytes that are not JSON"
+                     % (path, self.url, len(raw)))
+            if not isinstance(answer, dict):
+                fail("%s from %s returned a %s, not an object"
+                     % (path, self.url, type(answer).__name__))
+            return answer
+        fail("%s to %s failed" % (path, self.url))
+
+
+def upload_payload(files: dict[str, bytes], extra: dict | None = None) -> dict:
+    """The request body: the bytes, and the digest of each so the endpoint can refuse them."""
+    payload = {"files": {name: base64.b64encode(data).decode("ascii")
+                         for name, data in files.items()},
+               "input_sha256": {name: hashlib.sha256(data).hexdigest()
+                                for name, data in files.items()}}
+    payload.update(extra or {})
+    return payload
+
+
+def decode_field(answer: dict, field: str, route: str) -> bytes:
+    """A base64 field of a response, refused rather than guessed at when it is absent."""
+    encoded = answer.get(field)
+    if not isinstance(encoded, str):
+        fail("%s returned no %r field" % (route, field))
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except ValueError:
+        fail("%s returned a %r field that is not valid base64" % (route, field))
+
+
+def shown(path: Path) -> str:
+    """A path for a message: relative when it sits in the repo, absolute otherwise."""
+    try:
+        return str(path.relative_to(REPO))
+    except ValueError:
+        return str(path)
+
+
+def endpoint_config(path: Path) -> dict[str, str]:
+    """The machine-local `tools/fxc-endpoint.toml`, or an empty map when it is absent.
+
+    The same file the endpoint itself reads: the check takes `url` and `token`,
+    the service takes `fxc`, `token`, `host` and `port`, so each side ignores the
+    other's keys. An unknown key is refused rather than skipped, because a
+    mistyped `tokn` would otherwise read as a missing credential. `--config`
+    names another file, which is what a test or a second endpoint wants.
+    """
+    if not path.is_file():
+        return {}
+    try:
+        values = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        fail("%s is not valid TOML: %s" % (shown(path), error))
+    table = values.get("fxc", {})
+    if not isinstance(table, dict):
+        fail("%s: [fxc] is not a table" % shown(path))
+    unknown = sorted(set(table) - ENDPOINT_KEYS)
+    if unknown:
+        fail("%s: unknown key(s) %s in [fxc]" % (shown(path), ", ".join(unknown)))
+    return {key: str(table[key]) for key in ENDPOINT_KEYS if table.get(key)}
+
+
+def resolve_compiler(args) -> Compiler:
+    """Pick the transport: `--remote`, then AUTOMASK_FXC_URL, then the config file,
+    then this host's fxc.
+
+    Remote is opt-in and never a fallback, so a run that names no endpoint cannot
+    quietly use one, and a run that names one cannot quietly use fxc. The
+    environment wins over the file, so one shell can point at another endpoint
+    without editing a file that other runs read.
+    """
+    path = getattr(args, "config", None) or ENDPOINT_CONFIG
+    config = endpoint_config(path)
+    url = (getattr(args, "remote", None) or os.environ.get("AUTOMASK_FXC_URL")
+           or config.get("url"))
+    if not url:
+        return LocalCompiler(find_fxc(path))
+    token = os.environ.get("AUTOMASK_FXC_TOKEN") or config.get("token", "")
+    if not token:
+        fail("the remote transport needs a bearer credential: set AUTOMASK_FXC_TOKEN, "
+             "or put url and token in the [fxc] table of %s" % shown(path))
+    return RemoteCompiler(url, token)
 
 
 def report_hits(label: str, hits: list[str], advice: str) -> int:
@@ -521,6 +945,9 @@ PROSE = tuple((re.compile(r"(?<![\w-])(?:%s)(?![\w-])" % pattern, re.I), why)
 PROSE_ALLOW = "prose-ok"
 PROSE_FENCE = re.compile(r"^\s*(?:```|~~~)")
 PROSE_FILES = (REPO / "README.md", REPO / "AGENTS.md", *(REPO / "docs").glob("*.md"))
+# The check's own sources, held to the same budget as the docs: this file and the
+# endpoint it can speak to.
+PROSE_SOURCES = (TOOLS / "verify_shaders.py", TOOLS / "fxc_endpoint.py")
 
 # The budget's second half, which only the shader breaks: a comment block longer than
 # this is refused, the same way a banned phrase is. `AGENTS.md` calls the HLSL comments
@@ -632,7 +1059,8 @@ def cmd_check_docs(args) -> int:
                 if match:
                     hits.append("%s:%d: %r -- %s"
                                 % (path.relative_to(REPO), number, match.group(0), why))
-    for path in source_files() + header_files() + [Path(__file__)]:
+    for path in source_files() + header_files() + [path for path in PROSE_SOURCES
+                                                  if path.is_file()]:
         for number, line in source_prose_lines(path):
             if PROSE_ALLOW in line:
                 continue
@@ -673,7 +1101,15 @@ def cmd_init(args) -> int:
         print("fetched     %s  sha256=%s" % (name, digest[:16]))
     print("workspace ready at %s (headers pinned at %s)"
           % (WORK.relative_to(REPO), HEADER_COMMIT[:12]))
-    print("fxc: %s" % FXC)
+    compiler = resolve_compiler(args)
+    print("fxc: %s" % compiler.label)
+    found = compiler.identity()
+    # Printed as the lock's own three lines, so they can be pasted into it without
+    # a translation step from a label to a key.
+    print("record these in %s:" % shown(getattr(args, "lock", None) or LOCK))
+    print("exe_sha256 = %s" % (found.exe_sha256 or ""))
+    print("d3dcompiler_sha256 = %s" % (found.d3dcompiler_sha256 or ""))
+    print("asm_header = %s" % found.asm_header)
     return 0
 
 
@@ -720,12 +1156,14 @@ def clear_stale_workspace(keep: set[str]) -> list[str]:
     return removed
 
 
-def build_workspace(source: Path, definitions: dict[str, str]) -> Path:
-    """Preprocess one shader into the workspace; returns the preprocessed path."""
-    # Every shader and header is copied in, because a shader `#include`s its header
-    # by name and the preprocessor resolves that against its own directory -- `/I`
-    # cannot stand in for the copy, since a name that collides with one in the
-    # ReShade headers would then be resolved from the wrong file.
+def stage_workspace(source: Path, definitions: dict[str, str]) -> None:
+    """Write the prelude and copy every source into the workspace.
+
+    Every shader and header is copied in, because a shader `#include`s its header
+    by name and the preprocessor resolves that against its own directory -- `/I`
+    cannot stand in for the copy, since a name that collides with one in the
+    ReShade headers would then be resolved from the wrong file.
+    """
     workspace = workspace_sources()
     clear_stale_workspace({name for path in workspace for name in include_names(path)})
     for path in workspace:
@@ -742,10 +1180,25 @@ def build_workspace(source: Path, definitions: dict[str, str]) -> Path:
     (WORK / "build.fx").write_text("\n".join(prelude) + "\n",
                                    encoding="utf-8", newline="\n")
 
-    result = run_fxc(["/P", "preprocessed.i", "/I", windows_path(WORK), "build.fx"])
-    if result.returncode != 0:
-        fail("preprocessing failed: %s" % first_error(result.stdout + result.stderr))
-    return WORK / "preprocessed.i"
+
+def preprocess_upload() -> dict[str, Path]:
+    """The files the remote preprocessor needs: the prelude plus every include.
+
+    `build.fx` carries the definitions, so they arrive the way a ReShade preset's
+    would and the endpoint needs no notion of a variant.
+    """
+    names = [path.name for path in workspace_sources()] + list(HEADERS) + ["build.fx"]
+    missing = [name for name in names if not (WORK / name).is_file()]
+    if missing:
+        fail("the workspace is missing %s; run: uv run tools/verify_shaders.py init"
+             % ", ".join(missing))
+    return {name: WORK / name for name in names}
+
+
+def build_workspace(compiler: Compiler, source: Path,
+                    definitions: dict[str, str]) -> str:
+    """Preprocess one shader through the transport; returns the preprocessed text."""
+    return compiler.preprocess(source, definitions)
 
 
 def strip_for_fxc(text: str) -> str:
@@ -1072,50 +1525,6 @@ def technique_bindings(preprocessed: str) -> list[Pass]:
     return out
 
 
-def compile_entry(stripped: Path, entry: EntryPoint) -> dict:
-    asm = WORK / ("%s.asm" % entry.name)
-    binary = WORK / ("%s.bin" % entry.name)
-    # Never let a previous run's output be mistaken for this run's result.
-    for stale in (asm, binary):
-        stale.unlink(missing_ok=True)
-    result = run_fxc(["/Gec", "/T", PROFILES[entry.kind], "/E", entry.name,
-                      "/I", windows_path(WORK), stripped.name,
-                      "/Fc", asm.name, "/Fo", binary.name])
-    log = result.stdout + result.stderr
-    if result.returncode != 0:
-        return {"status": "error", "error": first_error(log)}
-    if not binary.is_file():
-        # Compiling "succeeded" but emitted nothing: refuse to report it as ok.
-        return {"status": "error", "error": "fxc produced no bytecode for %s" % entry.name}
-    warnings = [code for code in WARNING.findall(log)
-                if int(code[1:]) not in HARNESS_WARNINGS]
-    text = asm.read_text(encoding="utf-8", errors="replace")
-    match = INSTRUCTION_COUNT.search(text)
-    histogram: dict[str, int] = {}
-    # fxc's slot count covers executable instructions only, so dcl_* is excluded
-    # here too -- otherwise the cross-check trips on a purely definitional gap.
-    body = text.split(PROFILES[entry.kind], 1)[-1]
-    for line in body.splitlines():
-        line = line.strip()
-        if not line or line.startswith("//") or line.startswith("dcl_"):
-            continue
-        opcode = line.split()[0].split("_")[0]
-        histogram[opcode] = histogram.get(opcode, 0) + 1
-    instructions = int(match.group(1)) if match else None
-    # Two independent readings of the same shader, so a broken parse cannot
-    # masquerade as a clean result.
-    if instructions is None:
-        return {"status": "error", "error": "no instruction count in the assembly for %s" % entry.name}
-    if sum(histogram.values()) != instructions:
-        return {"status": "error",
-                "error": "histogram sums to %d but fxc reports %d instructions"
-                         % (sum(histogram.values()), instructions)}
-    return {"status": "ok", "instructions": instructions,
-            "histogram": dict(sorted(histogram.items())),
-            "bytecode_sha256": sha256_file(binary),
-            "warnings": warnings}
-
-
 def technique_blocks(text: str) -> list[tuple[str, str]]:
     """Yield (name, body) per technique, by brace matching.
 
@@ -1150,11 +1559,16 @@ def cmd_check(args) -> int:
              % SHADERS.relative_to(REPO))
 
     failed: list[str] = []
+    compiler = resolve_compiler(args)
+    if isinstance(compiler, RemoteCompiler) and args.hashes:
+        # The pin is the remote transport's: a hash taken through the endpoint has
+        # to mean the same thing in six months. The local path is left unpinned,
+        # because the SDK version does not change whether a shader compiles.
+        check_identity(compiler, "the endpoint", getattr(args, "lock", None) or LOCK)
     print("%-*s %-30s %6s  %s" % (VARIANT_WIDTH, "variant", "entry point", "instr", "status"))
     for name, definitions in VARIANTS:
         for source in sources:
-            preprocessed = build_workspace(source, definitions)
-            text = preprocessed.read_text(encoding="utf-8", errors="replace")
+            text = build_workspace(compiler, source, definitions)
             bindings = technique_bindings(text)
             entries = entry_points(text)
             if not entries:
@@ -1190,15 +1604,16 @@ def cmd_check(args) -> int:
                 if actual and actual != bound.kind:
                     failed.append("%s %s: pass binds %s as a %s shader but it reads as a %s one"
                                   % (name, source.name, bound.shader, bound.kind, actual))
-            stripped = WORK / "stripped.fx"
-            stripped.write_text(strip_for_fxc(text), encoding="utf-8", newline="\n")
+            stripped = strip_for_fxc(text)
+            outcomes = compiler.compile(stripped, [EntryPoint(entry_name, kind)
+                                                   for entry_name, kind in sorted(entries.items())])
             for entry_name, kind in sorted(entries.items()):
-                outcome = compile_entry(stripped, EntryPoint(entry_name, kind))
-                if outcome["status"] != "ok":
+                outcome = outcomes[entry_name]
+                if outcome.status != "ok":
                     failed.append("%s %s %s (%s): %s"
                                   % (name, source.name, entry_name, kind,
-                                     outcome.get("error")))
-                elif outcome["warnings"]:
+                                     outcome.error))
+                elif outcome.warnings:
                     # A warning is a failure, not a note. ReShade prints every
                     # warning its compile emits into the log it shows the user,
                     # so shipping one means shipping an unreadable log -- which
@@ -1208,17 +1623,18 @@ def cmd_check(args) -> int:
                     # the shader's own.
                     failed.append("%s %s %s (%s): compiled with %s"
                                   % (name, source.name, entry_name, kind,
-                                     ", ".join(outcome["warnings"])))
-                status = outcome["status"]
-                if status == "ok" and outcome["warnings"]:
+                                     ", ".join(outcome.warnings)))
+                status = outcome.status
+                if status == "ok" and outcome.warnings:
                     status = "WARN"
                 print("%-*s %-30s %6s  %s"
                       % (VARIANT_WIDTH, name, entry_name,
-                         outcome.get("instructions", "-"), status))
-                if args.hashes and outcome["status"] == "ok":
-                    print("  %s %s sha256=%s" % (name, entry_name, outcome["bytecode_sha256"]))
-                if args.opcodes and outcome["status"] == "ok":
-                    for opcode, count in outcome["histogram"].items():
+                         outcome.instructions if outcome.instructions is not None else "-",
+                         status))
+                if args.hashes and outcome.status == "ok":
+                    print("  %s %s sha256=%s" % (name, entry_name, outcome.bytecode_sha256))
+                if args.opcodes and outcome.status == "ok":
+                    for opcode, count in outcome.histogram.items():
                         print("      %-14s %d" % (opcode, count))
             print("  %s: %d technique pass(es): %s"
                   % (name, len(bindings),
@@ -1239,6 +1655,12 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init", help="fetch the pinned ReShade headers")
+    init.add_argument("--remote", metavar="URL",
+                      help="report the identity of the endpoint at URL instead of this "
+                           "host's fxc")
+    init.add_argument("--config", metavar="PATH", type=Path, default=ENDPOINT_CONFIG,
+                      help="TOML file to read for url/token/fxc; default "
+                           "tools/fxc-endpoint.toml")
     init.set_defaults(func=cmd_init)
 
     check = sub.add_parser("check", help="compile every entry point in every variant")
@@ -1249,6 +1671,16 @@ def main() -> int:
                             "a variant against the same variant before a change")
     check.add_argument("--pass-list", action="store_true",
                        help="print each technique's passes before compiling")
+    check.add_argument("--remote", metavar="URL",
+                       help="compile through tools/fxc_endpoint.py at URL for this run; "
+                            "AUTOMASK_FXC_URL selects it otherwise, and "
+                            "AUTOMASK_FXC_TOKEN carries the bearer credential")
+    check.add_argument("--config", metavar="PATH", type=Path, default=ENDPOINT_CONFIG,
+                       help="TOML file to read for url/token/fxc; default "
+                            "tools/fxc-endpoint.toml")
+    check.add_argument("--lock", metavar="PATH", type=Path, default=LOCK,
+                       help="compiler pin to compare against under --hashes; default "
+                            "tools/fxc.lock")
     check.set_defaults(func=cmd_check)
 
     docs = sub.add_parser("check-docs",
@@ -1258,11 +1690,6 @@ def main() -> int:
     docs.set_defaults(func=cmd_check_docs)
 
     args = parser.parse_args()
-    if args.func is not cmd_check_docs:
-        # Only the shader check needs the Windows compiler; a docs-only run must
-        # not fail for the want of it.
-        global FXC
-        FXC = find_fxc()
     return args.func(args)
 
 
