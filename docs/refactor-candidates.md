@@ -173,7 +173,7 @@ Nothing in that reading reopens §4: the `PS_Motion`/`PS_MotionAvg` pair stands 
 ## 8. How a step was, and is, verified
 
 - `uv run tools/verify_shaders.py check --hashes --opcodes`, run before and after against the step's own
-  before-run: all 82 entry points' hashes and instruction counts came out identical.
+  before-run: all 96 entry points' hashes and instruction counts came out identical.
 - `uv run tools/verify_shaders.py check-docs`, since every shader comment touched counts against the
   block budget.
 - For `tools/verify_shaders.py`, a scratch copy of the tree exercised every loud-failure case

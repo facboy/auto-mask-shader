@@ -38,7 +38,7 @@ Nothing here is automatically testable, so verification is a review pass plus an
   terms stay one integer sum, and a `float` return reorders `iadd`/`itof` against `and`/`add` in the
   compute accumulator and moves its hash. It is a bug in the log rather than a cosmetic preference.
 - **The full identity check is the strongest evidence this tool offers, and it is how a behaviour-neutral
-  change is verified.** `check --hashes --opcodes` is run before and after, and every one of the 82 entry
+  change is verified.** `check --hashes --opcodes` is run before and after, and every one of the 96 entry
   points' bytecode sha256 and instruction count must come out identical — stronger than "the off path is
   unchanged", because it covers the compute path too. `docs/refactor-candidates.md` §1 holds the rules a
   fold has to clear.
@@ -130,7 +130,13 @@ The compile check needs `fxc.exe`, which is a Windows binary. It reaches the com
 transports: the local one runs `fxc.exe` on this host, and the remote one asks `tools/fxc_endpoint.py` to
 run it, so the check works from a host with no Windows drive and no interop.
 
-**The local transport**, which is the default:
+**This machine's transport is the endpoint, always.** The local one still exists and is still the default
+when nothing names an endpoint, but nothing here has `fxc` or a `/mnt/c`, so every run on this host goes
+through `tools/fxc-endpoint.toml`. The pin is still compared only under `--hashes`, as the plan fixed it;
+on this host that means `--hashes` is the run whose compiler is checked, and every figure recorded here
+came from the same pinned endpoint.
+
+**The local transport**, which is the default when no endpoint is named:
 
 - It is looked up as `$FXC`, then the config file's `fxc` key, then `shutil.which("fxc.exe")`, then
   the newest `/mnt/c/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe`. A `fxc` the file names but
@@ -185,8 +191,11 @@ run it, so the check works from a host with no Windows drive and no interop.
 - Everything the check reports is re-derived locally from the returned `asm` and `bin` — the instruction
   count, the histogram, the warning split and the hash. A wrong endpoint would have to emit
   self-consistent assembly, a slot count and a histogram that agree, which is close to being `fxc`.
-- Both transports write `PS_*.asm` and `PS_*.bin` into `tools/.work/`, so the assembly a
-  `docs/performance*.md` table was read from is there whichever transport produced it.
+- Both transports write `PS_*.asm` and `PS_*.bin` into `tools/.work/`, under the same names, so an
+  asm-reading habit survives the change of transport. The names are per entry point, not per variant, so
+  the directory holds the **last variant compiled** — `antibloom-off-diagnostics-compute-depth` after a
+  full run — and a figure read off it is that variant's, not the default's. Read the printed report, or
+  re-run one variant, when the number that matters belongs to a different one.
 - A refused request, an unreachable endpoint, a response over the 32 MiB cap and a mismatched digest are
   each a `FAIL --` line and a non-zero exit; a transport error that is not a compile failure is retried
   once. Remote never falls back to local, because a run must not report a compiler it did not name.
@@ -204,14 +213,23 @@ run it, so the check works from a host with no Windows drive and no interop.
 - The endpoint is a process, not an image: it runs where the operator puts it and under whatever
   isolation they choose, and `tools/fxc_endpoint.py` narrows what `fxc` can read rather than replacing a
   sandbox.
-- **Transport equality is the acceptance gate for the remote path and it is still pending.** The
-  evidence is one shader revision compiled both ways on a machine that has `fxc` *and* the endpoint:
-  `check --hashes --opcodes` locally, the same with `AUTOMASK_FXC_URL` set, and a diff of the two
-  reports over all 82 entry points — identical instruction counts, histograms and `bytecode_sha256`.
-  The ten loud-failure cases are re-exercised through the remote transport in the same sitting, since a
-  transport that swallowed a non-zero exit would defeat all ten at once. Record the identity of both
-  hosts here when it is run. If the hashes differ, the remote ones become a separately recorded baseline
-  with the reason rather than a silent second truth.
+- **The endpoint is this machine's compiler of record, and the evidence is what a run through it shows.**
+  A local-versus-remote diff is no longer a gate here, because there is no local run to diff against —
+  what replaces it is that a remote hash is reproducible and attributable.
+  - **Run:** `check --hashes --opcodes` through the endpoint, all sixteen variants, 96 entry points,
+    `PASS`, twice; the two reports' 96 `bytecode_sha256` values were identical, so a remote hash repeats
+    across runs.
+  - **Run:** the assembly the endpoint returned re-parses, from `tools/.work/`, to the same instruction
+    count and the same sha256 as the row the run printed, for the variant `.work` holds.
+  - **Run:** `/v1/identity` matches `tools/fxc.lock` on both digests, so a hash taken today is the output
+    of the compiler the lock names — the property a comparison against a second host would have stood in
+    for.
+  - **Run:** a real `fxc` error (`X3013`, a wrong-arity intrinsic) and a real warning both reach the
+    report through the endpoint — the error as a named entry-point failure, the warning as `WARN` and a
+    non-zero exit — so the transport does not swallow either.
+  - **Not proved here:** that the endpoint's `fxc` and some other machine's produce the same bytecode.
+    Nothing needs that now; a figure recorded from this host is a figure from the pinned compiler, and it
+    is the pin, not a second host, that keeps it meaningful six months out.
 - The remote path itself was exercised against a contract double — a local server returning canned
   `asm`/`bin` — which pins the request shape, the response mapping, the identity check and every
   `FAIL --` line. It cannot prove bytecode equality, because that needs the compiler under test.

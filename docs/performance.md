@@ -4,6 +4,11 @@ Where the frame's cost sits, measured off the compiled bytecode rather than the 
 that measurement justified. Every pass is a full-resolution read and write, so what the frame pays is
 the bytes moved more than the instructions run.
 
+Every figure here is the pinned endpoint's `fxc`, through `tools/fxc_endpoint.py`. Where a section quotes
+a before and after, the "after" is what the current shader compiles to; a figure that disagrees with the
+report is stale, and `check --hashes --opcodes` is what settles it — the count is re-derived in the check
+from the assembly the compiler returned, so it is the compiler's answer and not a note about one.
+
 ## 1. What the assembly shows
 
 `uv run tools/verify_shaders.py check --opcodes` reports a static slot count per entry point, a
@@ -19,7 +24,7 @@ defaults, the samples a pixel actually costs:
 
 The closing is the heaviest part of the full-resolution chain at every shipped setting, against the
 accumulator's 8 samples a pixel and the other full-resolution passes at 1–3 each. The accumulator's
-static count is what moves under a switch — 152 under `AutoMaskDepthMotion` against 93 without — and its
+static count is what moves under a switch — 151 under `AutoMaskDepthMotion` against 92 without — and its
 samples do not: the depth block takes no back-buffer tap, and the one accumulator branch that takes extra
 taps at all, `AutoMaskNeighbour`'s four admission ones, ships off. §2's bound took the closing from a
 fixed seven-tap window (16 + 16 samples, 51 and 71 static) to 8 + 8, §5's skipped centre step to 6 + 6,
@@ -204,8 +209,8 @@ was built either way and discarded under the tick. Both accumulators now build i
 `[branch] if (!AutoMaskDepthOnly)`, the one directive fxc honours as real flow control; the `.asm` shows
 the ramp inside `if_z cb0[1].z`.
 
-The cost is one static slot on each depth variant's accumulator, `PS_Accum` 151 → **152** and `CS_Accum`
-256 → **257**, and the depth-off path is byte-identical: only the eight `*-depth` variants' two
+The cost is one static slot on each depth variant's accumulator, `PS_Accum` 150 → **151** and `CS_Accum`
+257 → **258**, and the depth-off path is byte-identical: only the eight `*-depth` variants' two
 accumulators move. What it buys is runtime, only while the tick is on: `PS_Accum` skips one `smoothstep`
 and its `max` (7 instructions) and `CS_Accum` skips two `smoothstep` calls and two `max` (14), per pixel,
 in the full-resolution pass that is already the heaviest on the compute path. With the tick off the

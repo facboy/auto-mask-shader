@@ -468,7 +468,8 @@ readings.
   **remote** sends the same two operations to `tools/fxc_endpoint.py`, selected by `AUTOMASK_FXC_URL`,
   `--remote`, or the `.gitignore`d `tools/fxc-endpoint.toml`. Everything the check decides sits above the
   seam, so the four guards and the instruction-versus-histogram cross-check run whichever transport
-  compiles.
+  compiles. Local is the code default; the endpoint is what this checkout actually uses, since this host
+  has no `fxc`.
 - **endpoint config** — `tools/fxc-endpoint.toml`, one machine-local file for both ends of the wire:
   `url` for the check, `fxc`/`host`/`port` for the service, `token` for both. Each side ignores the
   other's keys; the environment outranks the file on both sides.
@@ -495,7 +496,7 @@ readings.
   since the include resolves against the including file's directory. A copy left from an earlier run is
   deleted first, so a removed header fails loudly rather than resolving from a stale copy.
 - **identifier check (`--hashes`)** — the bytecode sha256 of every entry point, before and after a change.
-  All 82 coming out identical is what establishes that a refactor changed no code, and it covers the
+  All 96 coming out identical is what establishes that a refactor changed no code, and it covers the
   compute path as well as the pixel one.
 - **pinned spelling** — a spelling the check refuses rather than translates — a lowercased storage
   keyword, a wrong argument count, the bracket form the translation produces, and `fmod` — because a
