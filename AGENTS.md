@@ -152,6 +152,16 @@ carries no drift channel.
 - The **contour crossing is a live checkbox, not a definition** (`AutoMaskContour`), a branch inside the
   two closing passes that lifts the luma bound only at a claimed tap, so a crossed pixel stays growth.
   See `docs/core-model.md`.
+- The **held edge is a live checkbox, not a definition** (`AutoMaskEdgeHold`), the one *temporal* term: a
+  contour whose luma step stood at the same pixel last frame. It is the only protection for thin
+  interface over live world. Its witness is one frame's agreement and it **earns** like everything else, off
+  its own `AutoMaskEdgeRise`/`AutoMaskEdgeFall` counter rather than the accumulator's pair, because the
+  shapes differ: this witness fails on single frames, not runs, and a shared pair's `rise / (rise + fall)`
+  threshold never fires at the shares it actually reaches. Fall over rise is correct here and the
+  `AutoMaskFall` rule does not apply. The rise is a **duration that runs the inverse way** — a longer rise is
+  harder to enter, and it is what refuses an intermittent world edge while a steady label still ramps in.
+  Its counter is the `texAutoEdgeA`/`texAutoEdgeB` ping-pong, ridden as a fourth render target on the
+  closing. See `docs/core-model.md`.
 - The **tile map instrument was removed, and it is not a candidate to restore.** See
   `docs/ui-isolation-options.md` §6 and `docs/performance_diagnostics.md` §3.
 - The **confidence view**, the **provenance view** and the **contour view** are per-pixel instruments

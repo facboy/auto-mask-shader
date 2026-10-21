@@ -182,6 +182,67 @@ uniform bool AutoMaskContour <
 	ui_category = "AutoMask";
 > = false;
 
+//Certifies a pixel as interface by the edge it sits on, not by a claim beside it: a contour whose luma
+//step stood at this same pixel last frame too. A stroke's edge holds while the world behind its rim
+//flickers; a world edge under a moving view lands elsewhere. Read only while the world is drawn.
+uniform bool AutoMaskEdgeHold <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Protect an edge that holds still";
+	ui_tooltip = "On, a pixel on a strong edge is protected while that same edge stood at the same pixel on the last frame, so text drawn straight over moving scenery is covered even with nothing masked beside it.\nOnly while the world is drawn, so a stopped scene gains nothing.\nA world edge that stays put while its lighting flickers can be caught too, the same still-scenery limit the mask has elsewhere";
+	ui_category = "Held edges";
+	ui_category_toggle = true;
+> = false;
+
+//How far the luma step across an edge may move between two frames and still read as the same edge, in
+//whole levels. A thin stroke is partly transparent, so its step moves with the world behind it by that
+//share of the world's own change: the slack has to clear that, or the very case this exists for fails.
+uniform float AutoMaskEdgeHoldSlack <
+	__UNIFORM_SLIDER_FLOAT1
+	ui_label = "Edge step drift allowed (levels)";
+	ui_tooltip = "How much the brightness step across an edge may change from one frame to the next and still count as the same edge in the same place.\nA thin edge is part see-through, so its step moves with the scenery behind it, and this has to be wide enough for that.\nRaise it if a label over scenery is not protected; lower it if scenery is protected";
+	ui_category = "Held edges";
+	ui_min = 0.0; ui_max = 128.0;
+	ui_step = 1.0;
+> = 48.0;
+
+//How strong the step across an edge must be before it can be held at all, in whole levels. Drawn text is
+//drawn at full contrast; the world's own texture edges are the faint ones, and a faint edge is what
+//flickering light moves by a small absolute amount while it holds its direction, which the slack alone
+//cannot refuse.
+uniform float AutoMaskEdgeHoldStep <
+	__UNIFORM_SLIDER_FLOAT1
+	ui_label = "Brightness step needed to count (levels)";
+	ui_tooltip = "How large the brightness step across an edge has to be before it can be protected this way.\nText is drawn at high contrast, so raising this rejects the scenery's own faint edges; too high and the label stops being protected";
+	ui_category = "Held edges";
+	ui_min = 0.0; ui_max = 255.0;
+	ui_step = 1.0;
+> = 96.0;
+
+//Frames of a held edge's own witness before it is claimed. Its own pair rather than AutoMaskRise's: this
+//witness passes on a share of frames rather than in an unbroken run, so what it needs is a rise long
+//enough that an intermittent edge cannot bank it, against a fall long enough to bridge its own gaps.
+uniform float AutoMaskEdgeRise <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Frames a held edge must stand before it counts";
+	ui_tooltip = "Frames of the edge test's agreement a pixel needs before the edge it sits on is protected.\nA coincidence on one frame contributes one frame of credit instead of claiming at once.\nRaise it if scenery is still caught; lower it if a label over moving scenery fails to appear";
+	ui_category = "Held edges";
+	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
+	ui_step = 1.0;
+> = 30.0;
+
+//Frames a held edge takes to release. Deliberately longer than AutoMaskFall, whose 15 suits a witness that
+//fails in runs: this one fails on single frames, so a slow release is what carries a stroke across its own
+//gaps. It is also the crossfade back to the still witness when the camera settles, which claims the rim
+//outright once nothing behind it changes.
+uniform float AutoMaskEdgeFall <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Frames a held edge takes to release";
+	ui_tooltip = "Frames the edge test has to disagree before the protection fades out.\nThe edge test passes and fails frame by frame, so this has to be long enough to bridge its own gaps.\nLonger keeps a stroke through a flickering edge; shorter releases scenery sooner";
+	ui_category = "Held edges";
+	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
+	ui_step = 1.0;
+> = 60.0;
+
 #if AutoMaskCompute == 1
 	//How long a colour lingers in the average the drift comparison reads, catching a shift too small
 	//to cross a level between two frames. 0 turns it off.
@@ -335,6 +396,15 @@ sampler AutoHistory { Texture = texAutoHistory; };
 //certifies a crossing off .b without a sample of its own.
 texture texAutoDilate { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
 sampler AutoDilate { Texture = texAutoDilate; };
+
+//The held edge's counter, ping-ponged as the drift pair is: the closing reads last frame's value and
+//writes this frame's, and a target cannot be read while it is written. The horizontal pass writes B, the
+//vertical pass copies B to A, and next frame's horizontal pass reads A. Half precision, because the
+//longest fall a slider allows asks for a step of a six-hundredth.
+texture texAutoEdgeA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R16F; };
+texture texAutoEdgeB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R16F; };
+sampler AutoEdgeA { Texture = texAutoEdgeA; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
+sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 #if AutoMaskDepthMotion == 1
 	//Last frame's linearized depth, for the change the depth check counts. The accumulator reads it and
@@ -827,6 +897,39 @@ float AutoMaskEdgeKeep(float luma, float lumaCentre, bool inRange)
 	return (inRange && edge <= AutoMaskEdge) ? 1.0 : 0.0;
 }
 
+//Whether the edge here stood at this same pixel on the last frame too: strong enough both times, turned
+//the same way, and no more than AutoMaskEdgeHoldSlack levels apart. A stroke is drawn at full contrast,
+//so its step holds to a level or two; a lit world edge changes by as much as its own lighting does.
+float AutoMaskEdgeHeld(float lumaNow, float lumaBefore, float lumaNowTap, float lumaBeforeTap)
+{
+	float now = lumaNow - lumaNowTap;
+	float before = lumaBefore - lumaBeforeTap;
+	return (min(abs(now), abs(before)) * 255.0 >= AutoMaskEdgeHoldStep
+	     && now * before > 0.0
+	     && abs(now - before) * 255.0 <= AutoMaskEdgeHoldSlack) ? 1.0 : 0.0;
+}
+
+//The same test on the four immediate taps, left, right, up and down, so a stroke is held whichever way
+//its own edge runs. Both frames' tap lumas arrive sampled, so no path samples here.
+float AutoMaskEdgesHeld(float lumaNow, float lumaBefore, float4 nowTaps, float4 beforeTaps)
+{
+	return max(max(AutoMaskEdgeHeld(lumaNow, lumaBefore, nowTaps.x, beforeTaps.x),
+	               AutoMaskEdgeHeld(lumaNow, lumaBefore, nowTaps.y, beforeTaps.y)),
+	           max(AutoMaskEdgeHeld(lumaNow, lumaBefore, nowTaps.z, beforeTaps.z),
+	               AutoMaskEdgeHeld(lumaNow, lumaBefore, nowTaps.w, beforeTaps.w)));
+}
+
+//One frame of the held edge's counter: the witness pays a rise's worth while the world is drawn and takes
+//a fall's worth back while it disagrees. Its own pair, because this witness fails on single frames rather
+//than on runs, so a fall rate is what bridges its gaps. A stopped scene cannot gain one, the rule every
+//claim follows.
+float AutoMaskEdgeStep(float prev, float witness, bool drawn)
+{
+	if (witness > 0.5)
+		return drawn ? min(1.0, prev + AutoMaskRate(AutoMaskEdgeRise)) : prev;
+	return max(0.0, prev - AutoMaskRate(AutoMaskEdgeFall));
+}
+
 //The colour's chromaticity, its share of the pixel's own brightness, so a darkened pixel of the same
 //colour keeps the same value; the largest channel difference between the pair, as a percentage. Bounded
 //by `AutoMaskHue`, not the closing's luma step: a translucent bar darkens its pixels without shifting
@@ -840,13 +943,14 @@ float AutoMaskHueStep(float3 a, float3 b)
 
 //Horizontal closing bounded by luma edge, plus the row's still count for the isolation gate and the
 //centre verdict the vertical pass reads its column and diagonals off. It also carries both ping-pong
-//back-edges: the accumulator's and, on the compute path, the drift pair's.
+//back-edges: the accumulator's and, on the compute path, the drift pair's, and the held edge's counter.
 #if AutoMaskCompute == 1
 float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float4 carry : SV_Target1, out float4 driftCarry : SV_Target2) : SV_Target
+	out float4 carry : SV_Target1, out float4 driftCarry : SV_Target2,
+	out float edgeStore : SV_Target3) : SV_Target
 #else
 float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float4 carry : SV_Target1) : SV_Target
+	out float4 carry : SV_Target1, out float edgeStore : SV_Target2) : SV_Target
 #endif
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
@@ -964,6 +1068,39 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 			claimed = 1.0;	//A hold is a claim: next frame it may hold, and it rides the alpha above 0.75
 		}
 	}
+	//A contour that stood here last frame is a claim a stroke over live world can make for itself: its edge
+	//holds while the world behind its rim flickers, where a world edge under a moving view lands elsewhere.
+	//The witness is one frame's agreement; what it feeds is a counter with its own rise and fall, so a
+	//coincidence on a single frame is one frame of credit, not a claim.
+	float edge = 0.0;
+	if (AutoMaskEdgeHold){
+		float4 beforeCentre = tex2D(AutoHistory, texcoord);
+		float lumaBefore = AutoMaskLuma(beforeCentre.rgb);
+		float4 nowTaps = float4(AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-texel.x, 0.0)).rgb),
+		                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(texel.x, 0.0)).rgb),
+		                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, -texel.y)).rgb),
+		                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, texel.y)).rgb));
+		float4 beforeTaps = float4(AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(-texel.x, 0.0)).rgb),
+		                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(texel.x, 0.0)).rgb),
+		                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(0.0, -texel.y)).rgb),
+		                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(0.0, texel.y)).rgb));
+		float witness = AutoMaskEdgesHeld(lumaCentre, lumaBefore, nowTaps, beforeTaps);
+		//Last frame's counter, off the ping-pong's read side. The range test is also the first-frame guard:
+		//nothing has written the target yet, so the read may be anything, and a NaN fails both comparisons
+		//and lands on no credit.
+		float prevEdge = tex2D(AutoEdgeA, texcoord).r;
+		edge = AutoMaskEdgeStep((prevEdge >= 0.0 && prevEdge <= 1.0) ? prevEdge : 0.0, witness,
+		                        AutoMaskDrawn(tex2D(MotionStat, float2(0.5, 0.5)).r));
+	}
+	//Past the verdict step the counter is a claim, and that is the whole of its publishing: it is the
+	//verdict's own line, so the isolation gate's line door and the published alpha read it like any other.
+	//Off, the store still writes zero, so the pair cannot go stale across a toggle.
+	if (edge >= 0.5){
+		mask = 1.0;
+		claimed = 1.0;
+	}
+	nearby += step(0.5, edge);
+	edgeStore = edge;
 	//.b is the centre's own verdict, which the vertical pass needs to count a column or a diagonal:
 	//those runs cross this pass rather than lying along it, so a row count cannot supply them. It is
 	//raised for a retention hold too, so the vertical pass publishes that hold as a claim. .a is the
@@ -977,12 +1114,13 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 
 //Vertical closing bounded by luma edge, plus the box's still count and the isolation gate's line test.
 //It also carries next frame's history -- the frame it was drawn over with the settled mask in the alpha
-//-- and, with the depth check in, this frame's linearized depth.
+//-- the held edge's back-edge -- and, with the depth check in, this frame's linearized depth.
 #if AutoMaskDepthMotion == 1
 float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float4 depthStore : SV_Target1) : SV_Target
+	out float4 depthStore : SV_Target1, out float edgeCopy : SV_Target2) : SV_Target
 #else
-float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
+	out float edgeCopy : SV_Target1) : SV_Target
 #endif
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
@@ -1050,6 +1188,9 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		//depth buffer's own constant, so comparing it against itself next frame is no change.
 		depthStore = ReShade::GetLinearizedDepth(texcoord).xxxx;
 	#endif
+	//The held edge's back-edge: the counter the horizontal pass measured, copied verbatim to the side it
+	//reads next frame. Written whether or not the term is on, so a toggle cannot leave it stale.
+	edgeCopy = tex2D(AutoEdgeB, texcoord).r;
 	float3 frame = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	//centre.b is the horizontal pass's claim flag: the verdict, or a retention hold it raised.
 	float alpha = AutoMaskEstablished
@@ -1353,6 +1494,10 @@ technique AutoMask
 		#if AutoMaskCompute == 1
 			//The drift back-edge's target, only on the path that carries the drift pair.
 			RenderTarget2 = texAutoDriftA;
+			//The held edge's counter, measured here and read here next frame.
+			RenderTarget3 = texAutoEdgeB;
+		#else
+			RenderTarget2 = texAutoEdgeB;
 		#endif
 	}
 	pass {
@@ -1363,6 +1508,10 @@ technique AutoMask
 			//The depth store rides here: this pass runs after the accumulator's read of the depth target,
 			//so nothing samples what this writes.
 			RenderTarget1 = texAutoDepth;
+			//The held edge's back-edge, one slot further along for the depth store's sake.
+			RenderTarget2 = texAutoEdgeA;
+		#else
+			RenderTarget1 = texAutoEdgeA;
 		#endif
 	}
 

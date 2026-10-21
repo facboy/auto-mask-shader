@@ -22,6 +22,10 @@ defaults, the samples a pixel actually costs:
 | `PS_DilateV` | 4 | 8 |
 | closing, both passes | **10** | 14 |
 
+§16's held-edge test is a checkbox rather than a gate and ships off, so it is not in that table: with it
+ticked `PS_DilateH` gains this pixel's luma (one frame read), four neighbour lumas from each of the two
+frames, and the counter's fetch, so the samples a pixel actually costs roughly double.
+
 The closing is the heaviest part of the full-resolution chain at every shipped setting, against the
 accumulator's 8 samples a pixel and the other full-resolution passes at 1–3 each. The accumulator's
 static count is what moves under a switch — 151 under `AutoMaskDepthMotion` against 92 without — and its
@@ -363,7 +367,53 @@ tried and measures **dearer** than the work it drops (`PS_DilateH` 161 → 167 s
 tap), so it stays unconditional — the §14 shape arrived at the opposite conclusion, where the branch is the
 dearer side.
 
-## 16. Openings left
+## 16. The held-edge test and its counter, behind a checkbox
+
+`AutoMaskEdgeHold` adds one block to `PS_DilateH`: this pixel's luma, its previous frame's luma from the
+history, four neighbour lumas from each frame for `AutoMaskEdgesHeld`'s eight comparisons, one fetch of the
+counter, and one store. It is a live checkbox with live bounds and a live rise/fall pair, so the block is
+compiled into every variant and its cost is a runtime question.
+
+`check --opcodes`, static slots per entry point, before and after:
+
+| entry point | variant | before | after |
+| --- | --- | ---: | ---: |
+| `PS_DilateH` | default | 163 | **266** |
+| `PS_DilateH` | compute | 167 | **269** |
+| `PS_DilateH` | depth | 163 | **264** |
+| `PS_DilateV` | default | 77 | **79** |
+| `PS_DilateV` | depth | 81 | **83** |
+
+The closing is now the heaviest pass on **both** paths: 266 against `CS_Accum`'s 198 on the compute path,
+where `docs/performance_compute.md` §1 previously gave that title to the accumulator. The 103 slots are the
+eight luma samples, the four `AutoMaskEdgeHeld` bodies inlined four times by `AutoMaskEdgesHeld`'s `max`
+nest, and the counter's fetch, arithmetic and store. Almost all of it is **static** rather than executed:
+with the box clear the branch is not entered, so an off build pays the code size and none of the samples.
+
+**The branch is on uniform state alone, which is the design constraint rather than a tidy-up.** The setting
+and the premise are both frame-wide, so the guard is a branch on a constant buffer value and a build with
+the checkbox off skips all eight taps and the counter fetch. Adding `mask < 0.5` to the same condition was
+rejected on the same grounds §14 measured: the extra predicate buys nothing when the term is off and costs a
+test per pixel when it is on. The test also cannot move to `PS_DilateV`: that pass writes `texAutoHistory`,
+so reading it there is a read-write hazard. The counter itself must ping-pong for the same reason the drift
+pair does, which is why it rides as an extra render target on both closing passes rather than as a store in
+one.
+
+**Why it is worth the taps.** It is the only term that protects thin interface over live world, where no
+pixel of the element is ever stable and so no other rule in the shader can act: growth stops at the luma
+bound, the crossing needs a claim beside the stroke, and the gate needs a claim to count. Eight samples, one
+fetch and one full-resolution `R16F` pair, behind a checkbox that ships off, is the price of that case
+existing at all.
+
+**The pair is allocated whether or not the box is ticked**, which is 2 bytes a pixel each — 7.4 MB apiece at
+2560×1440, 14.7 MB for the two. That is the standing cost of the live-checkbox choice, and it is the one
+place this term breaks the "a feature with a target of its own gets a definition" rule. It is deliberate: the
+counter has no channel to live in on either path, and a definition would double the compile check's variant
+count for a term that ships off. The alternative — folding the counter into the accumulator — does not work,
+because `PS_DilateH` writes the accumulator's whole `float4` back through `carry` every frame, so none of its
+four channels is free.
+
+## 17. Openings left
 
 - **The isolation gate's four taps a loop step — measured, and left.** The four counts are runs of
   `2·reach + 1` pixels *through* the pixel, so a 3×3 gather holds only the `reach = 1` case: at

@@ -28,9 +28,10 @@ Three facts follow, and none is in `docs/performance.md`:
 
 - **The depth switch adds 61 slots to `CS_Accum` and 59 to `PS_Accum`.** The block is the size of the
   rest of `PS_Accum` put together; §2 is what it does.
-- **On the compute path the accumulator is the heaviest full-resolution pass, not the closing.**
-  `CS_Accum` 198 against `PS_DilateH` 56 and `PS_DilateV` 72. The closing is the heaviest pass on the
-  pixel default (`docs/performance.md` §1), and the switch moves that title to the accumulator.
+- **`PS_DilateH` is the heaviest full-resolution pass on both paths.** `CS_Accum` is 198, and the closing's
+  held-edge block takes `PS_DilateH` to **269** and `PS_DilateV` to 83; `docs/performance.md` §16 has the
+  before-and-after pair. The 56 and 72 in the table above are that pass without the block, which is the
+  baseline the comparison was taken against; `CS_Accum`'s 198 has not been re-derived beside it.
 - **The compute path has no reduce passes at all.** `PS_Motion` (27) and `PS_MotionAvg` (24) are replaced
   by `CS_Accum`'s in-pass tally and `CS_Finish` (66); the technique is `CS_Accum`, `CS_Finish` and the
   two closings.

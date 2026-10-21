@@ -344,6 +344,91 @@ What it cannot do is certify a contour with no claim beside it: a glyph drawn ov
 claimed, so nothing near its stroke certifies a crossing and it goes unprotected as before — that is
 `README.md`'s *What it can't do*.
 
+### The held edge, a contour that certifies itself
+
+The crossing above certifies an edge **spatially**, off a claim beside it. That leaves thin interface over
+live world with nothing to certify it, and it is the case the accumulator cannot supply: a rim pixel is
+`a · glyph + (1 − a) · world`, so it changes by `(1 − a)` times whatever the background does — always above
+zero while the world moves, and the deadband tops out at 8 levels. The evidence a stroke does have is
+**temporal**, and `AutoMaskEdgeHold` reads it: **the luma step across the edge was at least
+`AutoMaskEdgeHoldStep` and turned the same way at this same pixel on the last frame, and no more than
+`AutoMaskEdgeHoldSlack` levels different in size.**
+
+Two frames of a pixel's four neighbours is the whole statistic. A drawn stroke's edge is at a fixed place,
+and a world edge under a moving view lands on a different pixel; that is the direction-and-position test.
+
+**Two bounds, and the second one is not a refinement.** The **slack** is the tolerance on the step's size,
+and a thin stroke makes it wide rather than narrow: a rim pixel is partly transparent, so its step moves
+with the world behind it by that share of the world's own change — a `48`-level default against the level
+or two a fully opaque edge would need. That is the same arithmetic §5.8 measured, read at the edge instead
+of at the pixel. The **step floor** (`AutoMaskEdgeHoldStep`, 96 levels) refuses a *faint* edge: flickering
+light moves a low-contrast world edge by a small absolute amount while leaving its direction alone, so it
+passes the direction test and, at a slack wide enough for a translucent rim, can pass that too. Drawn text
+is at full contrast — a white glyph on dark ground is a ~180-level step — so a floor above the world's own
+texture edges separates them where the slack alone cannot.
+
+The two settings trade against each other, which is why both are live: a slack too tight loses the
+translucent rim this exists for, a floor too low admits the scenery's faint edges, and a floor too high
+drops the label. Neither is a literal, for the same reason `AutoMaskEdge` is not.
+
+**The witness earns its place; it is not a snap.** One frame of agreement is not evidence — on a
+byte-identical frame every strong edge in the picture satisfies the test, so the witness alone fires on
+4.4 % of the frame at the preset's bounds and 0.7 % at the defaults, and what it finds is "next to a strong
+edge", which is every edge there is. So it feeds a **counter** with its own pair, `AutoMaskEdgeRise` (30
+frames) and `AutoMaskEdgeFall` (60), and only a counter past the verdict step is a claim. One frame of
+agreement is credit toward thirty, not a claim.
+
+**The rise is the term's whole discriminator, and it is a duration, not a threshold.** A witness that passes
+on a share `p` of frames banks `p · 0.504/rise` a frame and pays `(1 − p) · 0.504/fall` back, so it claims only
+where `p / (1 − p) > rise / fall` — which rearranges to `p > rise / (rise + fall)`. At 30/60 that is 0.33, and
+the point of the high rise is that a *steady* witness still gets there while an *intermittent* one does not
+sustain it: a label's rim passes on nearly every frame and ramps in over 30 frames, where a lit world edge
+whose step only sometimes holds never banks the run. Lowering the rise makes the term easier to enter, not
+harder, and the label says so.
+
+The pair is its own because the shapes differ. The accumulator's rise and fall are tuned for a witness that
+passes in unbroken runs, and they claim only when a witness passes on a share `rise / (rise + fall)` of
+frames — 0.67 at the preset's 30/15, so a shared pair would need the edge witness to pass two frames in
+three, which no rim over live world does. The counter has no hold and no move memory either: those exist
+because the colour measurement flips on brief animation, whereas this witness fails on single frames, so a
+fall rate is the whole of what bridges its gaps. The rule that the fall stays at or under the rise does not
+apply here, and deliberately: the long fall is the crossfade back to the still witness when the camera
+settles, not a linger over moving scenery, which the bounds above refuse on the way in.
+
+**The premise gates the gain, not the hold.** A stopped scene cannot gain a new held edge, which is the rule
+every other gaining term follows, but a counter already past the verdict step keeps decaying at the fall
+rate rather than flipping. That is deliberate and it is what the accumulator does everywhere else: a claim
+survives a stop and only shrinks, while a *new* claim needs the world drawn. Gating the term outright on the
+premise — the first form — made the letters disappear the moment the camera settled, which is a mask that
+flickers with the view rather than one that holds.
+
+**It publishes as a claim, and the isolation gate is why.** That gate removes a masked pixel whose
+neighbourhood is too thin, and a one-pixel glyph rim is exactly the shape it removes: at `AutoMaskDensity`
+33 and radius 1 the box share over a 3×3 box asks for 3 of 9 and a stroke supplies 1 or 2. The gate's
+second door is the line test, which counts **claims** along a row, column and both diagonals — so a stroke
+that publishes as growth is handed to the gate with nothing to stand on, and a stroke that publishes as a
+claim gives the line test the run it is looking for. The pixel is therefore claim-worthy in
+`texAutoDilate.b`, which is what the vertical pass's line door reads and what the published alpha carries.
+
+A pixel past the counter's verdict step publishes `1.0`, so it reads **magenta** in the provenance view with
+retention on — the hue that means "claim-worthy, not the verdict" — because the view keys its green on the
+accumulator's confidence, which this counter does not write. With retention off it reads blue, since the view
+keys the claim/growth split on `AutoMaskEstablished`. Retention may rest on it, because the fringe door reads
+the published alpha above 0.75; a held edge is an interface edge, so a hold resting on it is the hold any
+claimed pixel earns, and the reach is bounded by the retention radius and the hue bound — the risk retention
+already carries.
+
+The test and the counter both run in `PS_DilateH`, which is where the frame and the previous frame's history
+are both readable — `PS_DilateV` writes that history, so a read there would be a hazard. The counter is a
+ping-pong pair, `texAutoEdgeA`/`texAutoEdgeB`, because this pass reads last frame's value and writes this
+frame's: the same shape, and the same reason, as the drift pair. It rides as an extra render target on the
+two closing passes. The term is a branch behind a live checkbox, and the store is written whether or not the
+box is ticked, so a toggle cannot leave the pair stale.
+
+**What it does not answer**: a stroke thick enough to have a bit-stable core already claims through the
+accumulator, and this adds nothing there. It is for the case where no pixel of the element is stable, which
+is thin text over live world.
+
 ## The `.fx` constraints that shape the design
 
 - **A render target cannot be read while it is written.** So the accumulator has to **ping-pong**: read

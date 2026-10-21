@@ -582,6 +582,44 @@ looking at is current.
   and the restore putting the stored frame back over them, the faint untonemapped outline §5.8 witnessed.
   The negative control is a screen with no claim anywhere: the crossing must add nothing and the view must
   draw nothing.
+- **The held edge, `AutoMaskEdgeHold`, its two bounds and its counter.** The temporal term: a pixel whose
+  luma step across an edge stood at the same pixel last frame, strong enough and no more than the slack
+  different in size, feeding a counter with its own `AutoMaskEdgeRise` and `AutoMaskEdgeFall`. The switch
+  ships off, so **with it clear the mask must be byte-identical** to the pre-change one on both paths. That
+  identity is behavioural, not a hash: the term is a live checkbox rather than a definition, so it is
+  compiled into every build and the two closing passes' bytecode is expected to differ — the uniform gates
+  the branch at runtime, and every entry point but `PS_DilateH` and `PS_DilateV` must still hash as it did.
+  The counter pair must also be **written with the box clear**, so a toggle cannot leave it stale, and a
+  frame must therefore not gain a claim from a stale read: that is the first-frame guard's job.
+  One frame of the witness must **not** be a claim. On byte-identical frames the witness fires on ~0.7 % of
+  the frame at the default bounds and ~4.4 % at a 32/8 preset, and it must enter the mask only after
+  `AutoMaskEdgeRise` frames of it: with the rise at its default and the box ticked over a **static** scene,
+  the frame must gain nothing from the term at all, since a stopped scene cannot earn it.
+  The rise is a **duration and runs the inverse way**: it is the frame count the counter needs to cross the
+  verdict step, so raising it makes the term harder to enter and lowering it makes it easier. Check it both
+  ways — at 10 a lit world edge banks a claim within a sixth of a second, at 30 it does not, and a label's
+  rim still does. A build where raising the rise *increases* what is held has the arithmetic inverted.
+  The premise gates the gain and not the decay, so with the switch on over a **stopped** scene a stroke
+  already past the counter's verdict step must **stay** — decaying at `AutoMaskEdgeFall` rather than
+  flipping — while nothing new is gained: gating the term outright made the letters vanish the moment the
+  camera settled, which is the failure this line of the check exists for.
+  On screen the case that names it is thin HUD text **drawn straight over live scenery with no mask beside
+  the stroke**: the letters must enter the mask and read **magenta** in the provenance view with retention
+  on — a held pixel publishes `1.0`, so the view calls it claim-worthy rather than verdict — and
+  **blue** with retention off. The controls that must *not* fire: a busy world edge under a moving camera,
+  where the edge lands on a new pixel; and the same world edge under a static camera whose light flickers,
+  which the two bounds are the trade against. Sweep **Edge step drift allowed** up and the lit static edge
+  appears before the text does if it is too loose; sweep **Brightness step needed to count** down and the
+  scenery's own faint edges start being held, up and the label drops out. The failure this line of work
+  exists against is **magenta ribbons appearing and vanishing at new pixels every frame on scenery that is
+  moving**: a one-frame coincidence published as a full claim, which the counter is what prevents. It must
+  ramp in over the rise and fade over the fall, not snap.
+  A held pixel is claim-worthy, so **Enable isolated pixel removal** must keep a one-pixel stroke through
+  its line door rather than deleting it, and **Keep an already-claimed pixel through a move** must not turn
+  a held contour into a spreading region. The failure to watch is the one this whole line of work exists
+  against: a **faint untonemapped rim around every strong world edge**, the restore putting the stored frame
+  back over a pixel that was
+  never interface.
 - **The confidence view, the reading §5.5 asked for, and the answer it produced.** It is a per-pixel
   read of the accumulator, so it exists on the pixel path too: it must be
   selectable with the compute switch either way, and absent only with the diagnostics overlay compiled
