@@ -9,11 +9,11 @@
 # read from one trivial compile so `asm_header` is the assembly's own text. Only
 # the two digests are compared; the header is the human-readable echo beside them.
 
-exe_sha256 = 005eff830845789c7efb2831a0b41950ee6954e9bcd93baf50de67ad537728b2
-d3dcompiler_sha256 = 1557adab24404308657d7902fdac82ce07a120987a849acab690ab402fecf449
+exe_sha256 = 3c1d8f3aa0d1c970732f14d61d3a4b5dfa8ca4b7c81d567643f39f6cef412010
+d3dcompiler_sha256 = 8d48f0096f75c46d9c2180ed0fb12c1cb8124b3f3cc6e1262538819cbb23404c
 asm_header = Microsoft (R) HLSL Shader Compiler 10.1
 
 # Origin, for the reader who has to decide whether a mismatch is the pin going
 # stale or the compiler changing:
-#   fxc.exe            Windows Kits 10.0.xxxxx, bin/<version>/x64/fxc.exe
+#   fxc.exe            Windows Kits 10.0.26100.0, bin/10.0.26100.0/x64/fxc.exe
 #   d3dcompiler_47.dll the System32 copy fxc.exe binds at load

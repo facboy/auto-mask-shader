@@ -12,3 +12,4 @@ __pycache__/
 .idea/
 # Machine-local notes AGENTS.md refers to: absolute paths and personal ids, never committed.
 AGENTS.local.md
+.junie/sbx.toml
