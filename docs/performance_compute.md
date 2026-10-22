@@ -16,22 +16,24 @@ Companions: `docs/performance.md` (the default path's measured cost, and the byt
 
 | entry point | variant | slots |
 | --- | --- | ---: |
-| `CS_Accum` | compute | 198 |
-| `CS_Accum` | compute + depth | 259 |
-| `PS_Accum` | pixel | 93 |
-| `PS_Accum` | pixel + depth | 152 |
-| `PS_DilateH` | compute | 56 |
-| `PS_DilateV` | compute + depth | 72 |
+| `CS_Accum` | compute | 197 |
+| `CS_Accum` | compute + depth | 258 |
+| `PS_Accum` | pixel | 92 |
+| `PS_Accum` | pixel + depth | 151 |
+| `PS_DilateH` | pixel | 266 |
+| `PS_DilateH` | compute | 269 |
+| `PS_DilateV` | pixel | 79 |
+| `PS_DilateV` | pixel + depth | 83 |
 | `CS_Finish` | compute | 66 |
 
 Three facts follow, and none is in `docs/performance.md`:
 
 - **The depth switch adds 61 slots to `CS_Accum` and 59 to `PS_Accum`.** The block is the size of the
   rest of `PS_Accum` put together; §2 is what it does.
-- **`PS_DilateH` is the heaviest full-resolution pass on both paths.** `CS_Accum` is 198, and the closing's
-  held-edge block takes `PS_DilateH` to **269** and `PS_DilateV` to 83; `docs/performance.md` §16 has the
-  before-and-after pair. The 56 and 72 in the table above are that pass without the block, which is the
-  baseline the comparison was taken against; `CS_Accum`'s 198 has not been re-derived beside it.
+- **`PS_DilateH` is the heaviest pass on both paths.** 266 slots on the pixel path and 269 on the compute
+  path, against `CS_Accum`'s 197; `docs/performance.md` §16 is the block that put it there. Its 103 slots
+  are the held edge's, and they are static: with that box clear the branch is not entered, so an off
+  build pays the code size and none of the taps.
 - **The compute path has no reduce passes at all.** `PS_Motion` (27) and `PS_MotionAvg` (24) are replaced
   by `CS_Accum`'s in-pass tally and `CS_Finish` (66); the technique is `CS_Accum`, `CS_Finish` and the
   two closings.
@@ -42,8 +44,9 @@ With `AutoMaskDepthMotion` on, both accumulators run the same block: `ReShade::G
 pixel and at each of its right and lower neighbours (three buffer fetches), `tex2Dlod(AutoDepth, …)` for
 the previous frame's depth, three `AutoMaskCamPos` calls — each building a ray and dividing the depth by
 that ray's length — a `cross`/`normalize`/`abs` for the surface normal, and `AutoMaskDepthMoved` on the
-centre pair. That is the 59–61 slots, at full resolution, in the pass that is already the heaviest on the
-compute path; `docs/performance.md` §1 covers only the closing's loop and the accumulator's static count.
+centre pair. That is the 59–61 slots, at full resolution, in the accumulator — the second-heaviest pass
+on the compute path, behind the closing's 269; `docs/performance.md` §1 covers the closing's loop and the
+accumulator's sample counts.
 
 Three things in the block are worth arguing, and one of them is now built:
 
@@ -119,8 +122,8 @@ instead.
 between the measured step and the slider, and fxc emitted the fetch ahead of the `movc`, so the 1×1
 `texAutoStep` was sampled at every pixel of `CS_Accum` and thrown away whenever the toggle was off — its
 default. It now builds `AutoMaskDeadband()` and refines it inside `[branch] if (AutoMaskAutoStep)`, so
-the fetch sits in `if_nz cb0[3].y` and the toggle-off path issues no sample. `CS_Accum` 196 → **198** and
-257 → **259**, two static slots for one fetch off every pixel: the accumulator has six unconditional
+the fetch sits in `if_nz cb0[3].y` and the toggle-off path issues no sample. `CS_Accum` 195 → **197** and
+256 → **258**, two static slots for one fetch off every pixel: the accumulator has six unconditional
 taps, so it is one in six of its samples at the default. Only the four compute variants' `CS_Accum`
 moves — the pixel path has no `AutoStep` to fetch. It is the same shape as §2, and
 `docs/performance.md` §12 is the landed account.

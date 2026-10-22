@@ -17,17 +17,18 @@ redundancy §2 follows to its conclusion).
 
 ## 1. Where the frame's cost sits now
 
-Seven passes and four full-resolution targets at the shipped defaults, five of the passes
-full-resolution — the two reduce passes are the sub-resolution pair. At the check's 2560×1440:
+Seven passes and six full-resolution targets at the shipped defaults, five of the passes full-resolution —
+the two reduce passes are the sub-resolution pair. At the check's 2560×1440:
 
 | target | format | bytes |
 | --- | --- | --- |
 | `texAutoAccumA`, `texAutoAccumB` | `RGBA16F` | 29.5 MB each |
 | `texAutoHistory`, `texAutoDilate` | `RGBA8` | 14.7 MB each |
+| `texAutoEdgeA`, `texAutoEdgeB` | `R16F` | 7.4 MB each |
 
-88 MB allocated, and every full-resolution pass is at least one read and one write of a target that size,
-so the defaults move on the order of 300 MB a frame. §2 and §3 took two targets and four full-resolution
-target touches; the openings below are smaller again.
+103 MB allocated, and every full-resolution pass is at least one read and one write of a target that size,
+so the defaults move on the order of 300–450 MB a frame (`docs/performance.md` §18 is the per-pass ledger).
+§2 and §3 took two targets and four full-resolution target touches; the openings below are smaller again.
 
 The pair here is the **pixel default's** `RGBA16F`. Under compute `texAutoAccumA` is `RG16F`
 (`docs/performance_compute.md` §3), half those bytes for that target; `texAutoAccumB` stays `RGBA16F`
@@ -64,9 +65,10 @@ Five full-resolution target touches a frame came off — the store's read of the
 frame, the closing's write of the map, and the restore's two reads — and one went on, the restore's read
 of the history, which now carries both. Net 58.8 MB a frame at 1440p, with the `texAutoFrame` and
 `texAutoMap` targets and the `PS_Store` pass; the defaults fell to four full-resolution targets and five
-full-resolution passes. Multi-target passes are trusted to bind (`docs/performance.md` §4) and the
-mixed-format constraint it names holds: the history and `texAutoDilate` are both `RGBA8`, and
-`SRGBWriteEnable` stays off. The accumulator's history read is unaffected — the same bytes from the same
+full-resolution passes, six targets with §16's edge pair. Multi-target passes are trusted to bind
+(`docs/performance.md` §4) and the mixed-format constraint it names holds: the history and
+`texAutoDilate` are both `RGBA8`, and `SRGBWriteEnable` stays off. The accumulator's history read is
+unaffected — the same bytes from the same
 target, written later in the frame — and sampling lands on texel centres, so the alpha the restore reads
 is the mask and not a blend of it.
 

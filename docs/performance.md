@@ -2,7 +2,7 @@
 
 Where the frame's cost sits, measured off the compiled bytecode rather than the source, and the changes
 that measurement justified. Every pass is a full-resolution read and write, so what the frame pays is
-the bytes moved more than the instructions run.
+the bytes moved more than the instructions run; §18 is that ledger.
 
 Every figure here is the pinned endpoint's `fxc`, through `tools/fxc_endpoint.py`. Where a section quotes
 a before and after, the "after" is what the current shader compiles to; a figure that disagrees with the
@@ -19,21 +19,25 @@ defaults, the samples a pixel actually costs:
 | pass | samples/px, gate off | gate on |
 | --- | --- | --- |
 | `PS_DilateH` | 6 | 6 |
-| `PS_DilateV` | 4 | 8 |
-| closing, both passes | **10** | 14 |
+| `PS_DilateV` | 5 | 9 |
+| closing, both passes | **11** | 15 |
+
+`PS_DilateV`'s fifth tap is the held edge's back-edge, which §16 rides on that pass whatever the checkbox
+says.
 
 §16's held-edge test is a checkbox rather than a gate and ships off, so it is not in that table: with it
-ticked `PS_DilateH` gains this pixel's luma (one frame read), four neighbour lumas from each of the two
-frames, and the counter's fetch, so the samples a pixel actually costs roughly double.
+ticked `PS_DilateH` takes the history's centre luma, four neighbour lumas from each of the two frames, and
+the counter's fetch — ten samples beside the six above, so the pass pays sixteen and the closing
+twenty-one. `PS_DilateV` takes no extra tap: it already reads the counter it copies.
 
 The closing is the heaviest part of the full-resolution chain at every shipped setting, against the
-accumulator's 8 samples a pixel and the other full-resolution passes at 1–3 each. The accumulator's
-static count is what moves under a switch — 151 under `AutoMaskDepthMotion` against 92 without — and its
-samples do not: the depth block takes no back-buffer tap, and the one accumulator branch that takes extra
-taps at all, `AutoMaskNeighbour`'s four admission ones, ships off. §2's bound took the closing from a
-fixed seven-tap window (16 + 16 samples, 51 and 71 static) to 8 + 8, §5's skipped centre step to 6 + 6,
-and §6's luma hand-off to 6 + 3. §7's store fold hands the vertical pass one more back-buffer tap — the
-frame §3's store pass read — taking the closing to 6 + 4, in exchange for a whole full-resolution pass.
+accumulator's 8 static samples, four of them `AutoMaskNeighbour`'s admission taps behind a branch that
+ships off, so the default path issues four. The accumulator's static count is what moves under a switch —
+151 under `AutoMaskDepthMotion` against 92 without — and its samples do not: the depth block takes no
+back-buffer tap. §2's bound took the closing from a fixed seven-tap window (16 + 16 samples, 51 and 71
+static) to 8 + 8, §5's skipped centre step to 6 + 6, and §6's luma hand-off to 6 + 3. §7's store fold
+hands the vertical pass one more back-buffer tap — the frame §3's store pass read — taking the closing to
+6 + 4, and §16's counter copy one more, to 6 + 5, in exchange for a whole full-resolution pass.
 
 The one part of the shipped chain the per-pixel table cannot carry is the pixel path's own reduce.
 `PS_Motion` (27 slots) reads four taps a coarse texel over a 16×16 grid and `PS_MotionAvg` (24) sums
@@ -230,16 +234,18 @@ between the measured step and the slider, and fxc emitted the fetch ahead of the
 is its default. It now builds `AutoMaskDeadband()` and refines it inside `[branch] if (AutoMaskAutoStep)`,
 putting the fetch in `if_nz cb0[3].y` so the toggle-off path takes the `else` alone and issues no sample.
 
-`CS_Accum` 196 → **198** and 257 → **259** with the depth check: two static slots for one fetch off every
-pixel, the fetch being one of the six taps the accumulator took unconditionally. Only the four compute
-variants' `CS_Accum` moves; the pixel path has no `AutoStep` to fetch. It is the same shape as §11 and
-it is the last dead per-pixel tap on the compute path.
+`CS_Accum` 195 → **197** and 256 → **258** with the depth check: two static slots for one fetch off every
+pixel, the fetch being one of the six taps the accumulator took unconditionally. Re-measured by reverting
+the branch to its ternary in `tools/.work/`: 195 and 256, so the pair above is the branch's own cost and
+§17's 197/258 is what ships. Only the four compute variants' `CS_Accum` moves; the pixel path has no
+`AutoStep` to fetch. It is the same shape as §11 and it is the last dead per-pixel tap on the compute
+path.
 
 ## 13. The anti-bloom pass
 
 `PS_AntiBloom` runs on the build every user compiles by default — `AutoMaskAntiBloom` defaults to `1`.
 Read off `PS_AntiBloom.asm` it is seven static slots and two samples, the same order as `PS_Restore`'s 8
-and 2 and a fraction of the closing's 53 and 69. What no table carries is its traffic: it binds no render
+and 2 and a fraction of the closing's 266 and 79. What no table carries is its traffic: it binds no render
 target — it reads `BackBuffer` and `AutoHistory` and writes the live back buffer — so the `texAuto*`
 target tables miss it, and its two reads and one write move ~44 MB a frame at 1440p outside the frame's
 per-target accounting.
@@ -346,11 +352,11 @@ the growth from the mask.
 
 **What is left, and one opening measured out.** The block is down to one `AutoHistory` tap plus the two
 column taps on a pixel the closing did not mask — ~2.25 samples a pixel of the screen at **Mask grow radius
-3**, against the closing's own 14. The one sample the closing loop cannot hand over is the **column**: the
-row's two sides ride the loop's own `texAutoAccumB` taps, the column's are off its axis. An
-**inside-an-element probe** — skip the column unless the pixel has a claim a couple of pixels out along its
-row, true through a wide element and false in open scenery — was built and then **measured out**: it is
-worth ~1.5 samples a pixel of the screen, but that is ~5% of the full-resolution chain (the closing's 14
+3**, against the horizontal pass's own 6. The one sample the closing loop cannot hand over is the
+**column**: the row's two sides ride the loop's own `texAutoAccumB` taps, the column's are off its axis.
+An **inside-an-element probe** — skip the column unless the pixel has a claim a couple of pixels out along
+its row, true through a wide element and false in open scenery — was built and then **measured out**: it is
+worth ~1.5 samples a pixel of the screen, but that is ~5% of the full-resolution chain (the closing's 11
 samples dwarf retention's 2.25) and, at the reported ~0.2 ms, a saving inside the run-to-run noise. Against
 that it drops a real hold — one whose only claims lie on the pixel's column, a thin vertical or horizontal
 element or a glyph gap — and its row captures cannot be gated cheaper than they cost. Not worth the
@@ -384,7 +390,7 @@ compiled into every variant and its cost is a runtime question.
 | `PS_DilateV` | default | 77 | **79** |
 | `PS_DilateV` | depth | 81 | **83** |
 
-The closing is now the heaviest pass on **both** paths: 266 against `CS_Accum`'s 198 on the compute path,
+The closing is now the heaviest pass on **both** paths: 266 against `CS_Accum`'s 197 on the compute path,
 where `docs/performance_compute.md` §1 previously gave that title to the accumulator. The 103 slots are the
 eight luma samples, the four `AutoMaskEdgeHeld` bodies inlined four times by `AutoMaskEdgesHeld`'s `max`
 nest, and the counter's fetch, arithmetic and store. Almost all of it is **static** rather than executed:
@@ -420,7 +426,7 @@ four channels is free.
   **Isolation radius 2** or `3` each run is 5 or 7 pixels long, so it would be **wrong** rather than
   merely unprofitable. The current form already reads each line once (the row tap doubles as the column
   tap). The gate's own addition is the two diagonal taps, taken only while its checkbox is ticked: at the
-  defaults, `PS_DilateV` 4 → 8 samples a pixel when the gate is switched on. What the four runs already
+  defaults, `PS_DilateV` 5 → 9 samples a pixel when the gate is switched on. What the four runs already
   get for free is the box share and the column count, both read out of the one `texAutoDilate` tap per
   offset.
 - **The accumulator's static footprint — arithmetic, not an opening.** `PS_Accum` (92, or 151 with the
@@ -441,6 +447,48 @@ four channels is free.
   variants 151 → 152, 258 → 259) to speed up `0`, the low end whose own tooltip is "forgets a move the
   frame after it happens". Measured and left, on the trade rather than the arithmetic — the same
   wrong-way-round trade `docs/performance_compute.md` §5 refuses for the drift channel.
+- **The held edge's counter copy — measured, and left.** `PS_DilateV` reads `texAutoEdgeB` and writes it to
+  `texAutoEdgeA` every frame whatever the checkbox says, so a build with the box clear still moves 14.75 MB
+  a frame for a counter nothing reads. Guarding the read — `edgeCopy = 0.0` then `[branch] if
+  (AutoMaskEdgeHold)` — is behaviour-identical, since the horizontal pass already stores 0 while the box is
+  off, so the first toggle-on frame starts from 0 either way. It measures **4 static slots, 79 → 83**
+  (`PS_DilateV` becomes the same 83 the depth variant is, which is not a coincidence: that variant's extra
+  slots are this target's). Four slots on the closing's vertical half for 7.4 MB of 450 — 1.6% of the frame,
+  against the ~5% §15 measured out. It is the §14 shape again, where the branch is the dearer side.
 
-All three are instruction-level and closed. The one opening left is the pixel-path drift question, a
+All four are instruction-level and closed. The one opening left is the pixel-path drift question, a
 full-resolution pass rather than an instruction, which `docs/performance-openings.md` §6 collects.
+
+## 18. The frame's bytes
+
+`check --opcodes` counts instructions; the cost sits in the bytes moved. At 2560×1440 a full-resolution
+target is 14.75 MB at `RGBA8`, 29.49 MB at `RGBA16F` and 7.37 MB at `R16F`. Each fetch below is one per
+pixel of the frame, at the shipped defaults with every checkbox clear:
+
+| pass | fetches | writes | MB a frame |
+| --- | --- | --- | ---: |
+| `PS_Accum` | `BackBuffer`, `AutoHistory`, `AutoAccumA` | `AccumB` 29.49 | 88.5 |
+| `PS_Motion`, `PS_MotionAvg` | 1,280 scattered texels | 1 KB | — |
+| `PS_DilateH` | `AutoAccumB` ×3, `BackBuffer` ×3 | `Dilate` 14.75, `AccumA` 29.49, `EdgeB` 7.37 | 184.3 |
+| `PS_DilateV` | `AutoDilate` ×3, `BackBuffer`, `EdgeB` | `History` 14.75, `EdgeA` 7.37 | 88.5 |
+| `PS_AntiBloom` | `BackBuffer`, `AutoHistory` | back buffer | 44.3 |
+| `PS_Restore` | `BackBuffer`, `AutoHistory` | back buffer | 44.3 |
+
+**~450 MB a frame, ~27 GB/s at 60 fps.** That is a ceiling rather than a DRAM figure: the closing's `±1`
+taps and the held edge's 3×3 window read cache lines the centre fetch already pulled, so what reaches
+memory sits between it and the ≥300 MB floor `docs/performance-openings.md` §1 carries.
+
+Two facts the slot counts cannot show. **The closing is 273 of the 450** — 61% of the frame's traffic in
+its two passes, against the accumulator's 88.5. And **the accumulator's ping-pong alone is 59 MB of its
+88.5**: `AccumA` is read and `AccumB` written once a frame each, 16 of its 24 bytes a pixel, which is the
+floor any accumulator on this design pays.
+
+VRAM at the defaults is **103 MB** across six full-resolution targets (`AccumA` 29.49, `AccumB` 29.49,
+`History` 14.75, `Dilate` 14.75, `EdgeA` and `EdgeB` 7.37 each). `AutoMaskCompute=1` narrows `AccumA` to
+`RG16F` (−14.75) and adds the drift pair (+58.98), for 147 MB; `AutoMaskDepthMotion=1` adds a
+full-resolution `R32F`, for 162 MB with both on. No target in the first figure is droppable — §2–§10 took
+the ones that were.
+
+The one cost the table cannot carry is what a *ticked* box adds. §16's held edge puts ten more fetches
+in `PS_DilateH`, four of the frame and six of a target, so a frame with it on moves ~140 MB more through
+the pass that is already the heaviest.

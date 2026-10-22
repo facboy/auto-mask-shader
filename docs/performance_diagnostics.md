@@ -20,7 +20,7 @@ alone:
 
 | variant | entry point | slots | samples |
 | --- | --- | ---: | ---: |
-| `diagnostics` | `PS_Restore` | 118 (8 without) | 12 (2 without) |
+| `diagnostics` | `PS_Restore` | 120 (8 without) | 12 (2 without) |
 | `diagnostics-compute` | `PS_Restore` | 206 (8 without) | 14 (2 without) |
 | `diagnostics-depth` | `PS_Restore` | 167 (8 without) | 15 (2 without) |
 | `diagnostics-compute-depth` | `PS_Restore` | 251 (8 without) | 17 (2 without) |
@@ -36,7 +36,7 @@ Two facts, both read from the report and the `.asm`:
   beside it. Every compute readout is one or two reads of a single texel — the committed step and the
   level pair — so neither grows with the frame.
 - **The overlay adds taps to `PS_Restore`, and the view's are a loop.** `PS_Restore` is 8 slots and two taps
-  (`BackBuffer`, `AutoHistory`) without the overlay, and 118 and twelve with it: the per-pixel tint's
+  (`BackBuffer`, `AutoHistory`) without the overlay, and 120 and twelve with it: the per-pixel tint's
   fetch of `texAutoAccumB`, the corner marker's read of `MotionStat`, which is one texel, and the contour
   view (§9), whose taps are a runtime `4 × AutoMaskDilate` loop out to the grow radius. **The `samples`
   column is a static count of that loop's body, not of what a pixel pays.** The view's compiled delta is
@@ -270,6 +270,6 @@ past the bound; requiring a claim on the rim changes almost nothing; requiring a
 
 **It owns no pass, target or definition**, and the mask itself is untouched by it: it reads values
 `PS_Restore` already fetches or fetches its own behind its own toggle. On the pixel path it takes the
-restore from 8 slots and two taps to 118 and twelve; the mask, the final picture and every entry point
+restore from 8 slots and two taps to 120 and twelve; the mask, the final picture and every entry point
 outside the four diagnostics variants are unchanged. That is the property to check — `docs/verification.md`
 names the scenarios the crossing itself needs a game for.
