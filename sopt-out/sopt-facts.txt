@@ -1,0 +1,50 @@
+# Input ranges for sopt-fx --facts: <file> <function> <input> = [lo, hi]
+# Given ranges are used as facts. Every input the first run left commented has one below,
+# read off the sliders' ui_min/ui_max, the target formats and the accumulator's own clamp.
+# The frame caps assume AutoMaskTargetFPS at its 240 ceiling.
+
+# Luma differences: dot(colour, Rec.601), both samples in [0, 1].
+AutoMask.fx AutoMaskEdgeHeld before = [-1, 1]
+AutoMask.fx AutoMaskEdgeHeld now = [-1, 1]
+
+# The clip count: AutoMaskClipped's four all() terms.
+AutoMask.fx PS_Accum clipped = [0, 4]
+# max(ceil(AutoMaskEps), 1.0), AutoMaskEps stepped 1..8.
+AutoMask.fx PS_Accum deadband = [1, 8]
+
+# step(0.5, history alpha).
+AutoMask.fx PS_AntiBloom mask = [0, 1]
+
+# The held edge's counter.
+AutoMask.fx PS_DilateH edge = [0, 1]
+# A luma-bound or contour test.
+AutoMask.fx PS_DilateH keep = [0, 1]
+# Seeded from the accumulator's confidence, so it carries the debt floor -cost x MoveMemory.
+AutoMask.fx PS_DilateH mask = [-1210, 1]
+# Centre seed plus six taps at span 3, plus the held edge's own step.
+AutoMask.fx PS_DilateH nearby = [0, 8]
+# A tap of the accumulator's confidence: the same floor.
+AutoMask.fx PS_DilateH neighbour = [-1210, 1]
+
+# centre.b plus six taps at span 3.
+AutoMask.fx PS_DilateV diagDown = [0, 7]
+AutoMask.fx PS_DilateV diagUp = [0, 7]
+AutoMask.fx PS_DilateV keep = [0, 1]
+# texAutoDilate is RGBA8.
+AutoMask.fx PS_DilateV mask = [0, 1]
+
+# The region reads .b (the motion share) and .a (the could-speak flag) only.
+AutoMask.fx PS_Motion accum = [0, 1]
+# Four taps.
+AutoMask.fx PS_Motion eligible = [0, 4]
+AutoMask.fx PS_Motion sum = [0, 4]
+
+# The accumulator's own confidence: the same floor.
+AutoMask.fxh AutoMaskDecay conf = [-1210, 1]
+# 0.504 / AutoMaskFall, AutoMaskFall stepped 1..AutoMaskTargetFPS.
+AutoMask.fxh AutoMaskDecay cost = [0.0021, 0.504]
+# 0.504 / AutoMaskRise, halved by AUTOMASK_SEED_SHARE at the floor.
+AutoMask.fxh AutoMaskDecay earn = [0.0001, 0.504]
+# Climbs one a frame while under AutoMaskForget, whose cap is 5 x AutoMaskTargetFPS; it is
+# paid back half a frame at a time, so a half below the cap steps half over it.
+AutoMask.fxh AutoMaskDecay held = [0, 1201]
