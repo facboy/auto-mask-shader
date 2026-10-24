@@ -1,5 +1,17 @@
-// Optimized by SweetOpt (sopt-fx, easy mode): the changes marked "// sopt:" below are
-// verified to give the same picture (or one within the stated accuracy) and to be faster.
+// Optimized by SweetOpt (sopt-fx, easy mode). Each SOPT_<file>_<line> switch is set to the
+// recommended change (1); set it, or SOPT_ALL, to 0 for the original code.
+#ifndef SOPT_ALL
+#define SOPT_ALL 1
+#endif
+#ifndef SOPT_AutoMask_V953
+#define SOPT_AutoMask_V953 SOPT_ALL // 0 = original, 1 = pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#endif
+#ifndef SOPT_AutoMask_V1123
+#define SOPT_AutoMask_V1123 SOPT_ALL // 0 = original, 1 = pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#endif
+#ifndef SOPT_AutoMask_800
+#define SOPT_AutoMask_800 SOPT_ALL // 0 = original, 1..1 = variants (larger = 1)
+#endif
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 //
 // AutoMask
@@ -39,6 +51,21 @@
 //bound the picture's own reading is used exactly.
 #ifndef AutoMaskDepthMotion
 	#define AutoMaskDepthMotion		0	// [0 or 1] 1 adds the depth buffer to the world-drawn reading; off, the picture alone
+#endif
+
+//The closing passes read their radius and reach from uniforms, and a vertex shader can pass them as flat
+//interpolants instead. A pixel shader can only take an interpolant its vertex shader declares, and each
+//switch below changes a closing shader's signature, so the hoist is wired only for the signature that
+//carries it: compute adds parameters to the horizontal pass, the depth check to the vertical one.
+#if SOPT_AutoMask_V953 >= 1 && AutoMaskCompute == 0 && __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__
+	#define SOPT_HOIST_DILATEH 1
+#else
+	#define SOPT_HOIST_DILATEH 0
+#endif
+#if SOPT_AutoMask_V1123 >= 1 && AutoMaskDepthMotion == 0 && __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__
+	#define SOPT_HOIST_DILATEV 1
+#else
+	#define SOPT_HOIST_DILATEV 0
 #endif
 
 //Uniforms
@@ -528,9 +555,10 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 			float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
 		#endif
 		//The comparison subtracts the level counts, not the quantized colours: those differ by a float
-		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive.
+		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive. The history
+		//is 8-bit, so only the live sample is quantized onto that grid.
 		float3 nowLevels = round(now * 255.0);
-		float3 beforeLevels = round(before * 255.0);
+		float3 beforeLevels = before * 255.0;
 		now = nowLevels / 255.0;
 		//A pinned colour voids stillness on either side of the pair: saturation, not stillness, plus the
 		//drift average's own two rails.
@@ -773,10 +801,10 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	float3 now = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	//The history carries this frame's mask in its alpha, so the comparison reads only the rgb.
 	float3 before = tex2D(AutoHistory, texcoord).rgb;
-	//The history is stored on the 8-bit grid, so on a higher-precision back buffer the live sample is
-	//quantized onto it first: a sub-half-level change reads as exactly zero instead of a fraction.
+	//The history is 8-bit, so its sample is already a level; the live sample is quantized onto that
+	//grid, so a sub-half-level change reads as exactly zero instead of a fraction.
 	float3 nowLevels = round(now * 255.0);
-	float3 beforeLevels = before * 255.0; // sopt: bit-exact, cost 81 -> 12
+	float3 beforeLevels = before * 255.0;
 	now = nowLevels / 255.0;
 	//A pinned colour shows no difference while it stays there, but that is saturation, not stillness,
 	//so a wholly clipped colour voids the still verdict.
@@ -798,7 +826,11 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 		if (!AutoMaskDepthOnly)
 			motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff), depthMoved);
 	#else
+#if SOPT_AutoMask_800 >= 1
+		float motion = saturate((maxDiff - (deadband - 1.0)) * 0.33333334) * (saturate((maxDiff - (deadband - 1.0)) * 0.33333334) * mad(saturate((maxDiff - (deadband - 1.0)) * 0.33333334), -2.0, 3.0)); // sopt: within budget, cost 52 -> 25
+#else
 		float motion = smoothstep(deadband - 1.0, deadband + 2.0, maxDiff);
+#endif
 	#endif
 	float stable = (maxDiff < deadband && clipped == 0.0) ? 1.0 : 0.0;
 	//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
@@ -951,7 +983,7 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	out float4 carry : SV_Target1, out float4 driftCarry : SV_Target2,
 	out float edgeStore : SV_Target3) : SV_Target
 #else
-#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
 void sopt_VS_PS_DilateH(in uint id : SV_VertexID, out float4 pos : SV_Position, out float2 texcoord : TEXCOORD, nointerpolation out float4 sopt_f0 : TEXCOORD1)
 {
 	PostProcessVS(id, pos, texcoord);
@@ -969,13 +1001,13 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 #endif
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
-#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
 	float r = sopt_f0.x;
 #else
 	float r = floor(AutoMaskDilate + 0.5);
 #endif
 	//The box has its own radius, one pixel wide at least so the gate always has a share to read.
-#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
 	float reach = sopt_f0.y;
 #else
 	float reach = max(floor(AutoMaskIsolation + 0.5), 1.0);
@@ -1142,7 +1174,7 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	out float4 depthStore : SV_Target1, out float edgeCopy : SV_Target2) : SV_Target
 #else
-#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
 void sopt_VS_PS_DilateV(in uint id : SV_VertexID, out float4 pos : SV_Position, out float2 texcoord : TEXCOORD, nointerpolation out float4 sopt_f0 : TEXCOORD1)
 {
 	PostProcessVS(id, pos, texcoord);
@@ -1160,12 +1192,12 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 #endif
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
-#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
 	float r = sopt_f0.x;
 #else
 	float r = floor(AutoMaskDilate + 0.5);
 #endif
-#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
 	float reach = sopt_f0.y;
 #else
 	float reach = max(floor(AutoMaskIsolation + 0.5), 1.0);
@@ -1369,9 +1401,11 @@ float3 AutoMaskCellDigit(float3 color, float2 local, float3 tint, int digit)
 //Restores stored UI pixels over processed frame.
 float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
+	float3 live = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	//The frame the closing stored, with the mask in the alpha: one target serves the pixels to put back
 	//and the reading of where to put them.
-	float3 color = tex2D(AutoHistory, texcoord).w >= 0.5 ? tex2D(AutoHistory, texcoord).xyz : tex2D(ReShade::BackBuffer, texcoord).xyz; // sopt: within budget, more accurate, cost 29 -> 20, tail 29 -> 20
+	float4 stored = tex2D(AutoHistory, texcoord);
+	float3 color = stored.a >= 0.5 ? stored.rgb : live;
 
 	#if AutoMaskDiagnostics == 1
 		//Tint over the restore, drawn after it so it sits on top of the stored UI: red where the motion
@@ -1529,7 +1563,7 @@ technique AutoMask
 		}
 	#endif
 	pass {
-#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
 		VertexShader = sopt_VS_PS_DilateH;
 #else
 		VertexShader = PostProcessVS;
@@ -1547,7 +1581,7 @@ technique AutoMask
 		#endif
 	}
 	pass {
-#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
 		VertexShader = sopt_VS_PS_DilateV;
 #else
 		VertexShader = PostProcessVS;

@@ -4,75 +4,35 @@
 # and check it there with sopt --check-library. Each rule is the original, "->", the faster
 # form and the ranges, on lines of their own.
 
-# AutoMask.fx:776 (PS_Accum)  cost 81 -> 12, bit-exact, max abs err 0, vs exact 0 (original 0)
+# AutoMask.fx:777 (PS_Accum)  cost 81 -> 12, bit-exact, max abs err 0, vs exact 0 (original 0)
 round(now * 255.0)
   ->
 now * 255.0
   where now in [0, 1], now : float3
 
-# AutoMask.fx:777 (PS_Accum)  cost 81 -> 12, bit-exact, max abs err 0, vs exact 0 (original 0)
-round(before * 255.0)
-  ->
-before * 255.0
-  where before in [0, 1], before : float3
-
-# AutoMask.fx:777-782 (PS_Accum)  cost 96 -> 39, bit-exact, max abs err 0, vs exact 7.63e-06 (original 7.63e-06)
-abs(nowLevels - round(before * 255.0))
-  ->
-abs(nowLevels - (mad(before, 255.0, 12582912.0) - 12582912.0))
-  where nowLevels in [0, 255], nowLevels : float3, before in [0, 1], before : float3
-
-# AutoMask.fx:777-783 (PS_Accum)  cost 107 -> 50, bit-exact, max abs err 0
-max(abs(nowLevels - round(before * 255.0)).x, max(abs(nowLevels - round(before * 255.0)).y, abs(nowLevels - round(before * 255.0)).z))
-  ->
-max(abs(nowLevels - (mad(before, 255.0, 12582912.0) - 12582912.0)).x, max(abs(nowLevels - (mad(before, 255.0, 12582912.0) - 12582912.0)).y, abs(nowLevels - (mad(before, 255.0, 12582912.0) - 12582912.0)).z))
-  where nowLevels in [0, 255], nowLevels : float3, before in [0, 1], before : float3
-
-# AutoMask.fx:799 (PS_Accum)  cost 52 -> 25, within budget, max abs err 7.15e-07, vs exact 1.12e-07 (original 6.11e-07), assumed ranges
+# AutoMask.fx:800 (PS_Accum)  cost 52 -> 25, within budget, max abs err 2.98e-07, vs exact 1.3e-07 (original 2.93e-07)
 smoothstep(deadband - 1.0, deadband + 2.0, maxDiff)
   ->
 saturate((maxDiff - (deadband - 1.0)) * 0.33333334) * (saturate((maxDiff - (deadband - 1.0)) * 0.33333334) * mad(saturate((maxDiff - (deadband - 1.0)) * 0.33333334), -2.0, 3.0))
-  where deadband in [-1000, 1000], maxDiff in [0, 255]
+  where deadband in [1, 8], maxDiff in [0, 255]
 
-# AutoMask.fx:799 (PS_Accum)  cost 52 -> 29, within budget, more accurate, max abs err 5.36e-07, vs exact 8.42e-08 (original 6.11e-07), assumed ranges
+# AutoMask.fx:800 (PS_Accum)  cost 52 -> 29, within budget, max abs err 2.98e-07, vs exact 1.29e-07 (original 2.93e-07)
 smoothstep(deadband - 1.0, deadband + 2.0, maxDiff)
   ->
 saturate(mad(maxDiff - (deadband - 1.0), 0.5, maxDiff - (deadband - 1.0)) * 0.22222222) * (saturate(mad(maxDiff - (deadband - 1.0), 0.5, maxDiff - (deadband - 1.0)) * 0.22222222) * mad(saturate(mad(maxDiff - (deadband - 1.0), 0.5, maxDiff - (deadband - 1.0)) * 0.22222222), -2.0, 3.0))
-  where deadband in [-1000, 1000], maxDiff in [0, 255]
+  where deadband in [1, 8], maxDiff in [0, 255]
 
-# AutoMask.fx:957 (PS_DilateH)  cost 27 -> 25, bit-exact, max abs err 0
+# AutoMask.fx:958 (PS_DilateH)  cost 27 -> 25, bit-exact, max abs err 0
 floor(AutoMaskDilate + 0.5)
   ->
 AutoMaskDilate + 0.5 + 12582912.0 - 12582912.0 - saturate((AutoMaskDilate + 0.5 + 12582912.0 - 12582912.0 - (AutoMaskDilate + 0.5)) * 1e+38)
   where AutoMaskDilate in [0, 3]
 
-# AutoMask.fx:959 (PS_DilateH)  cost 31 -> 20, bit-exact, max abs err 0
+# AutoMask.fx:960 (PS_DilateH)  cost 31 -> 20, bit-exact, max abs err 0
 max(floor(AutoMaskIsolation + 0.5), 1.0)
   ->
 AutoMaskIsolation + 0.5 + 12582912.0 + (max(AutoMaskIsolation, 1.0) - (AutoMaskIsolation + 0.5 + 12582912.0))
   where AutoMaskIsolation in [0, 3]
-
-# AutoMask.fx:1332 (PS_Restore)  cost 29 -> 20, within budget, more accurate, max abs err 5.96e-08, vs exact 0 (original 5.96e-08)
-lerp(live, stored.xyz, step(0.5, stored.w))
-  ->
-stored.w >= 0.5 ? stored.xyz : live
-  where live in [0, 1], live : float3, stored in [0, 1], stored : float4
-
-# AutoMask.fx:1328-1332 (PS_Restore)  cost 29 -> 20, within budget, more accurate, max abs err 5.96e-08, vs exact 0 (original 5.96e-08)
-#   in1 = tex2D(ReShade::BackBuffer, texcoord).xyz
-#   in2 = tex2D(AutoHistory, texcoord)
-lerp(in1, in2.xyz, step(0.5, in2.w))
-  ->
-in2.w >= 0.5 ? in2.xyz : in1
-  where in1 in [0, 1], in1 : float3, in2 in [0, 1], in2 : float4
-
-# AutoMask.fx:1328-1450 (PS_Restore)  cost 30 -> 21, 8-bit identical, more accurate, max abs err 5.96e-08, vs exact 0 (original 5.96e-08)
-#   in1 = tex2D(ReShade::BackBuffer, texcoord).xyz
-#   in2 = tex2D(AutoHistory, texcoord)
-float4(lerp(in1, in2.xyz, step(0.5, in2.w)), 1.0)
-  ->
-float4(in2.w >= 0.5 ? in2.xyz : in1, 1.0)
-  where in1 in [0, 1], in1 : float3, in2 in [0, 1], in2 : float4
 
 # AutoMask.fxh:8 (AutoMaskDeadband)  cost 27 -> 21, bit-exact, max abs err 0, vs exact 0 (original 0)
 max(ceil(AutoMaskEps), 1.0)
@@ -86,8 +46,8 @@ AutoMaskEps + 12582912.0 - 12582912.0 + saturate((AutoMaskEps - (AutoMaskEps + 1
 0.504 * rcp(frames)
   where frames in [1, 600]
 
-# AutoMask.fxh:71 (AutoMaskDecay)  cost 8 -> 8, bit-exact, faster on other GPUs (same on the chosen one), max abs err 0, assumed ranges
+# AutoMask.fxh:71 (AutoMaskDecay)  cost 8 -> 9, bit-exact, faster on other GPUs (same on the chosen one), max abs err 0
 max(held - 0.5, 0.0)
   ->
-max(0.0, held - 0.5)
-  where held in [-1000, 1000]
+mad(-0.5, saturate(held + held), held)
+  where held in [0, 1201]

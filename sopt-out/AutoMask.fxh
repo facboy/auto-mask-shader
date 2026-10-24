@@ -1,5 +1,17 @@
-// Optimized by SweetOpt (sopt-fx, easy mode): the changes marked "// sopt:" below are
-// verified to give the same picture (or one within the stated accuracy) and to be faster.
+// Optimized by SweetOpt (sopt-fx, easy mode). Each SOPT_<file>_<line> switch is set to the
+// recommended change (1); set it, or SOPT_ALL, to 0 for the original code.
+#ifndef SOPT_ALL
+#define SOPT_ALL 1
+#endif
+#ifndef SOPT_AutoMask_8
+#define SOPT_AutoMask_8 SOPT_ALL // 0 = original, 1..1 = variants (larger = 1)
+#endif
+#ifndef SOPT_AutoMask_61
+#define SOPT_AutoMask_61 SOPT_ALL // 0 = original, 1..1 = variants (larger = 1)
+#endif
+#ifndef SOPT_AutoMask_71
+#define SOPT_AutoMask_71 SOPT_ALL // 0 = original, 1..1 = variants (larger = 1)
+#endif
 //Shared verdict arithmetic, written once for both accumulators: the helpers take what they need already
 //sampled, because the pixel path reads with tex2D and the compute path with tex2Dlod, and a sampling
 //helper would move one path's form onto the other's. The drift terms stay behind AutoMaskCompute.
@@ -7,8 +19,12 @@
 //The RGB step in whole levels: the deadband the verdict reads, and the floor the auto-step walks from.
 float AutoMaskDeadband()
 {
+#if SOPT_AutoMask_8 >= 1
 	precise float __sopt_p8_1 = AutoMaskEps + 12582912.0 - 12582912.0 + saturate((AutoMaskEps - (AutoMaskEps + 12582912.0 - 12582912.0)) * 1e+38);
 	return __sopt_p8_1; // sopt: bit-exact, cost 27 -> 21, performance mode 0 -> 0
+#else
+	return max(ceil(AutoMaskEps), 1.0);
+#endif
 }
 
 //The premise: whether the share last frame's reduce published clears the setting.
@@ -61,7 +77,11 @@ bool AutoMaskDepthInvariant(float3 p, float3 px, float3 py)
 //is that step over the frame count -- 0.504, a hair above the exact share for half precision.
 float AutoMaskRate(float frames)
 {
+#if SOPT_AutoMask_61 >= 1
 	return 0.504 * rcp(frames); // sopt: within budget, faster on other GPUs (same on the chosen one), cost 27 -> 27
+#else
+	return 0.504 / max(frames, 1.0);
+#endif
 }
 
 //One frame of the accumulator: the hold pays half a frame back while the pixel is still, the drawn
@@ -71,7 +91,11 @@ float AutoMaskRate(float frames)
 float2 AutoMaskDecay(float conf, float held, bool stable, bool drawn, float earn, float cost)
 {
 	if (stable){
+#if SOPT_AutoMask_71 >= 1
+		held = mad(-0.5, saturate(held + held), held); // sopt: bit-exact, faster on other GPUs (same on the chosen one), cost 8 -> 9
+#else
 		held = max(held - 0.5, 0.0);
+#endif
 		if (drawn){
 			if (conf < 0.0){
 				conf = min(0.0, conf + cost);
