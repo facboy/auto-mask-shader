@@ -141,13 +141,13 @@ still gated on `drawn`, so a stopped world cannot turn stillness into interface 
 untouched — and a still pixel in a stopped scene changes nothing, since the gain and the bridge are
 different branches.
 
-The comparison is quantized onto whole levels and the **level counts** are what it subtracts
-(`round(now * 255.0)` against `round(before * 255.0)`), not the quantized colours. The history is stored on
-that grid, so subtracting the stored colours rather than their levels makes most one-level changes read a
-hair under a level (`0.9999999` on 247 of the 255 adjacent pairs), which `maxDiff < deadband` forgives at
-`AutoMaskEps = 1`: the most sensitive setting caught 8 of the 255 one-level changes, and comparing the
-counts makes it 255 of 255. The clip exclusion is checked after the quantization, on the grid the
-comparison itself speaks.
+The comparison is quantized onto whole levels and the **level counts** are what it subtracts, not the
+quantized colours: the live sample is rounded onto that grid (`round(now * 255.0)`), while the history's
+sample is already on it, so its count is the stored colour times 255. Subtracting the stored colours rather
+than their levels makes most one-level changes read a hair under a level (`0.9999999` on 247 of the 255
+adjacent pairs), which `maxDiff < deadband` forgives at `AutoMaskEps = 1`: the most sensitive setting
+caught 8 of the 255 one-level changes, and comparing the counts makes it 255 of 255. The clip exclusion is
+checked after the quantization, on the grid the comparison itself speaks.
 
 ### Admission, the spatial term upstream of the verdict
 

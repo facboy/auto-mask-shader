@@ -526,9 +526,10 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 			float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
 		#endif
 		//The comparison subtracts the level counts, not the quantized colours: those differ by a float
-		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive.
+		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive. The history
+		//is 8-bit, so only the live sample is quantized onto that grid.
 		float3 nowLevels = round(now * 255.0);
-		float3 beforeLevels = round(before * 255.0);
+		float3 beforeLevels = before * 255.0;
 		now = nowLevels / 255.0;
 		//A pinned colour voids stillness on either side of the pair: saturation, not stillness, plus the
 		//drift average's own two rails.
@@ -771,10 +772,10 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	float3 now = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	//The history carries this frame's mask in its alpha, so the comparison reads only the rgb.
 	float3 before = tex2D(AutoHistory, texcoord).rgb;
-	//The history is stored on the 8-bit grid, so on a higher-precision back buffer the live sample is
-	//quantized onto it first: a sub-half-level change reads as exactly zero instead of a fraction.
+	//The history is 8-bit, so its sample is already a level; the live sample is quantized onto that
+	//grid, so a sub-half-level change reads as exactly zero instead of a fraction.
 	float3 nowLevels = round(now * 255.0);
-	float3 beforeLevels = round(before * 255.0);
+	float3 beforeLevels = before * 255.0;
 	now = nowLevels / 255.0;
 	//A pinned colour shows no difference while it stays there, but that is saturation, not stillness,
 	//so a wholly clipped colour voids the still verdict.
@@ -1329,7 +1330,7 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	//The frame the closing stored, with the mask in the alpha: one target serves the pixels to put back
 	//and the reading of where to put them.
 	float4 stored = tex2D(AutoHistory, texcoord);
-	float3 color = lerp(live, stored.rgb, step(0.5, stored.a));
+	float3 color = stored.a >= 0.5 ? stored.rgb : live;
 
 	#if AutoMaskDiagnostics == 1
 		//Tint over the restore, drawn after it so it sits on top of the stored UI: red where the motion

@@ -492,3 +492,17 @@ the ones that were.
 The one cost the table cannot carry is what a *ticked* box adds. §16's held edge puts ten more fetches
 in `PS_DilateH`, four of the frame and six of a target, so a frame with it on moves ~140 MB more through
 the pass that is already the heaviest.
+
+## 19. The level count the history already holds
+
+The comparison rounds both samples onto the eight-bit grid, and only one of them needs it. `texAutoHistory`
+is `RGBA8`, so its sample is a whole level: multiplying it by 255 lands back on that level exactly, so the
+round on it is a no-op. Both accumulators take the history's count that way and keep the round on the live
+sample, whose depth is the game's back buffer. `PS_Restore`'s `lerp(live, stored.rgb, step(0.5,
+stored.a))` is a select, its weight being 0 or 1: the ternary yields `stored.rgb` itself where the lerp
+yields `live + (stored.rgb - live)`, so it is the more accurate of the two; what lands in an eight-bit
+back buffer is the same byte either way.
+
+The bytecode moves on `PS_Accum`, `CS_Accum` and `PS_Restore`, so the slot counts quoted elsewhere in this
+file and in `docs/performance_compute.md` are one change out of date; `check --hashes --opcodes` is the
+command that re-takes them.

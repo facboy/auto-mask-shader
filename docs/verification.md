@@ -674,6 +674,17 @@ looking at is current.
   `lerp(live, stored, mask)` was the same expression before. The off-GPU half is the hash set:
   `PS_DilateV`, `PS_Restore` and `PS_AntiBloom` are expected to move, and `PS_DilateH` and `CS_Accum` are
   the ones that should not.
+- **The history's level count and the restore's select.** `texAutoHistory` is `RGBA8`, so its sample
+  times 255 is already the whole level the comparison rounds to, and the round on it is dropped in both
+  accumulators; `PS_Restore` selects between the stored frame and the live one with a ternary rather than
+  `lerp`. The mask must come out **identical**, and the restored frame identical once written, since
+  `live + (stored.rgb - live)` and `stored.rgb` land on one eight-bit byte. Off-GPU that is the whole of
+  it: all 256 codes satisfy `f32(k / 255) * 255 == k`, so the history's count is exact, and the lerp's
+  arithmetic is the only difference the select removes. The first half rests on the two targets staying
+  the same size — a bilinear tap of a smaller history returns a filtered fraction — so a resampled history
+  is the one change that would invalidate it. On screen, the case to watch is a 10-bit or HDR back buffer:
+  the live sample keeps its round, and a mask that starts claiming unchanged frames is that round dropped
+  too. The entry points expected to move are `PS_Accum`, `CS_Accum` and `PS_Restore`.
 - **The depth store rides the closing.** With `AutoMaskDepthMotion` on, `PS_DilateV` writes `texAutoDepth`
   as a second target instead of a `PS_StoreDepth` pass: the pass list must show the store gone with the
   depth still bound on the closing, and the depth variants are a pass shorter. The behaviour to check is

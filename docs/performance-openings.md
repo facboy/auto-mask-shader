@@ -161,6 +161,14 @@ saving stands on its own rather than as §6's enabler.
 - **`PS_AntiBloom` folded into the closing.** The blacking has to land after the pass that reads the
   frame the history is stored from, and a pass that names render targets does not write the back buffer.
   The pass ships on by default, so it is accounted rather than saved: `docs/performance.md` §13.
+- **A superoptimizer's rewrites of the slider arithmetic.** A sweep of the shader's expressions found
+  magic-number spellings of `floor(AutoMaskDilate + 0.5)` and `max(floor(AutoMaskIsolation + 0.5), 1.0)`,
+  and offered to hoist them into the closing passes' vertex stages. Weighted across the surveyed cards the
+  first is 24% dearer and the second 17% cheaper, and both lose 50–200% on every AMD and Intel family
+  while winning on Ada and Blackwell alone: refused. The `floor` is what rounds a preset's radius onto the
+  closing's whole-pixel steps — the slider's `ui_step` does not constrain a value read from a preset file —
+  so it stays on both, and the hoist measured no change either way: two instructions in passes whose cost
+  is the bytes they move.
 - **The diagnostics map's pass and targets, and the tile map — both folds landed.** The map was once
   refused as "a definition, off at rest, so a collapse buys nothing while it is off", which weighed the
   default setting rather than the on-build; ReShade exposes `AutoMaskDiagnostics` in the UI, so the
