@@ -6,6 +6,11 @@ failure-mode list before committing a change to the check.
 
 Nothing here is automatically testable, so verification is a review pass plus an offline compile check:
 
+- `uv run --directory tools pytest` runs the offline unit tests in `tools/tests/` (`test_verify_shaders.py`,
+  `test_fxc_endpoint.py` and `test_depth_normal.py`). They cover the parser, dialect and keyword guards,
+  loud-failure paths, prose and comment-block rules, endpoint request validation, and depth-normal math
+  without `fxc`. `pytest` is declared as a dev-only dependency in `tools/pyproject.toml`; `tools/tests/`
+  stays out of `PROSE_SOURCES` so banned-phrase fixtures do not trip `check-docs`.
 - `uv run tools/verify_shaders.py init` fetches the pinned ReShade headers, then
   `uv run tools/verify_shaders.py check` preprocesses and compiles every shader with `fxc` and reports
   instruction counts and opcode histograms. Keep the `tools/.work/` output out of commits.

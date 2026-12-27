@@ -4,7 +4,7 @@ import math
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[2]
 FAR_PLANE = 1000.0
 DEPTH_ALIGNED = 0.6
 DEPTH_UPRIGHT = 0.6

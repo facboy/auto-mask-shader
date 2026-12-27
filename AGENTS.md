@@ -25,6 +25,7 @@ store/restore pattern and the anti-bloom suppression belongs to Kaiser (UIDetect
 | `Shaders/AutoMask.fxh` | The shared verdict arithmetic both accumulators call, and nothing else. A **code** header. |
 | `tools/verify_shaders.py` | Offline compile-and-cost check, and the prose-budget check for the docs. |
 | `tools/fxc_endpoint.py` | The remote compiler service: the same two operations, standard library only, argv reconstructed server-side. |
+| `tools/tests/` | Offline `pytest` unit tests for `verify_shaders.py`, `fxc_endpoint.py` and the depth-normal math. |
 | `tools/fxc.lock` | The pinned compiler identity the remote `--hashes` run compares against. |
 | `tools/fxc-endpoint.example.toml` | The shape of the `.gitignore`d `tools/fxc-endpoint.toml` that both ends of the wire read: `url`, `fxc`, `host`, `port`, `token`. |
 | `tools/pyproject.toml` | The `uv` project the check runs under, deliberately inside `tools/`. |
@@ -185,6 +186,10 @@ carries no drift channel.
 Nothing here is automatically testable, so verification is a review pass plus an offline compile check;
 `docs/verification.md` is the full account.
 
+- `uv run --directory tools pytest` runs the offline unit tests in `tools/tests/` for the check's guards,
+  the endpoint's validation and the depth-normal math. `pytest` is a dev-only dependency; the runtime
+  tools remain standard-library only. `tools/tests/` stays outside `PROSE_SOURCES` so banned-phrase test
+  fixtures do not trip `check-docs`.
 - `uv run tools/verify_shaders.py init` fetches the pinned ReShade headers, then
   `uv run tools/verify_shaders.py check` preprocesses and compiles every shader with `fxc`. `--pass-list`
   prints the wiring, `--opcodes` the histogram per shader, `--hashes` the bytecode sha256 of each entry

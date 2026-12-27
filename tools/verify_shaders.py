@@ -980,6 +980,7 @@ def prose_lines(text: str) -> list[tuple[int, str]]:
     for line in text.splitlines():
         if PROSE_FENCE.match(line):
             in_fence = not in_fence
+            kept.append("")
             continue
         kept.append("" if in_fence else line)
     joined = "\n".join(kept)

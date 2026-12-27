@@ -1,7 +1,8 @@
 # Scratch and build output from the offline shader check.
 tools/.work/
 tools/.venv/
-# uv regenerates this on every run; with no dependencies there is nothing to pin.
+tools/.pytest_cache/
+# uv regenerates this on sync; only dev test tooling is declared.
 tools/uv.lock
 # The endpoint a checkout talks to, with its bearer token: machine-local, never committed.
 # The shape is in tools/fxc-endpoint.example.toml.
