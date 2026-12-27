@@ -1292,12 +1292,13 @@ def strip_for_fxc(text: str) -> str:
     # Guard before any translation below: the bracket form this rejects is what
     # the access translation produces on its way out, and the declaration names
     # are what it has to read, so it needs the source as written.
-    guard_storage_index(text, storages_in(text))
+    storages = storages_in(text)
+    guard_storage_index(text, storages)
     text = translate_storage(text)
     for pattern, replacement in BARRIERS:
         text = pattern.sub(replacement, text)
     text = translate_atomics(text)
-    return translate_storage_access(text)
+    return translate_storage_access(text, storages)
 
 
 def drop_comments_and_strings(text: str) -> str:
@@ -1423,7 +1424,7 @@ def translate_atomics(text: str) -> str:
     return rewrite_calls(text, ATOMIC, render)
 
 
-def translate_storage_access(text: str) -> str:
+def translate_storage_access(text: str, storages: set[str] | None = None) -> str:
     """Rewrite the storage-access intrinsics into the HLSL they stand for.
 
     This is the other half of the storage translation above: ReShade's dialect
@@ -1434,6 +1435,10 @@ def translate_storage_access(text: str) -> str:
     written out -- and, as with the storage keyword, the spelling the rewrite
     touches is pinned to the real one (see `MISSPELLED_STORAGE_ACCESS`).
 
+    When `storages` is provided, a `tex*Dfetch` targeting a name outside that set
+    is treated as a sampler fetch (`tex2Dfetch(sampler, coord[, lod])`) and
+    rewritten to `tex2Dlod` for fxc compatibility.
+
     The call is read by balancing parens rather than by a regex, so an argument
     can be any expression. Both forms end at the same place -- the value's
     position in the call -- which is why one function covers the load and the
@@ -1443,6 +1448,12 @@ def translate_storage_access(text: str) -> str:
     """
     def render(match: re.Match, arguments: list[str]) -> str:
         kind = match.group(2)
+        if storages is not None and kind == "fetch" and arguments[0] not in storages:
+            if len(arguments) not in (2, 3):
+                fail("tex%sDfetch on sampler '%s' takes 2 or 3 arguments in ReShade "
+                     "but %d were given" % (match.group(1), arguments[0], len(arguments)))
+            lod = arguments[2] if len(arguments) == 3 else "0.0"
+            return "tex2Dlod(%s, float4(float2(%s), 0.0, %s))" % (arguments[0], arguments[1], lod)
         if len(arguments) != STORAGE_ACCESS_ARITY[kind]:
             fail("tex%sD%s takes %d argument(s) in ReShade but %d were "
                  "given; the call cannot be translated and would otherwise be "

@@ -75,6 +75,18 @@ def test_translate_storage_access_and_nested_parens():
     assert "s2[uint2(0, 0)] = float4(1, 2, 3, 4);" in out
 
 
+def test_translate_storage_access_distinguishes_samplers():
+    src = (
+        "uint a = tex2Dfetch(s_uav, p);\n"
+        "float4 b = tex2Dfetch(s_tex, p);\n"
+        "float4 c = tex2Dfetch(s_tex, p, 1.0);\n"
+    )
+    out = vs.translate_storage_access(src, {"s_uav"})
+    assert "uint a = s_uav[p];" in out
+    assert "float4 b = tex2Dlod(s_tex, float4(float2(p), 0.0, 0.0));" in out
+    assert "float4 c = tex2Dlod(s_tex, float4(float2(p), 0.0, 1.0));" in out
+
+
 @pytest.mark.parametrize("src", [
     "uint v = tex2dfetch(s, p);\n",
     "tex2dstore(s, p, v);\n",

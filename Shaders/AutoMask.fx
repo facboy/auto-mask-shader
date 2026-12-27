@@ -417,21 +417,21 @@ uniform float AutoMaskEdgeFall <
 	texture texAutoAccumA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 #endif
 texture texAutoAccumB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
-sampler AutoAccumA { Texture = texAutoAccumA; };
-sampler AutoAccumB { Texture = texAutoAccumB; };
+sampler AutoAccumA { Texture = texAutoAccumA; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
+sampler AutoAccumB { Texture = texAutoAccumB; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 //The untouched frame for stability comparison, and the published mask in its alpha: the closing stores
 //the frame it was drawn over beside the mask it just settled, so the comparison and the restore both
 //read one target.
 texture texAutoHistory { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
-sampler AutoHistory { Texture = texAutoHistory; };
+sampler AutoHistory { Texture = texAutoHistory; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 //Intermediate target for separable dilation. .g carries the isolation gate's row count, .b the centre
 //verdict and .a the centre luma, channels the closing radius leaves unused: the vertical pass counts a
 //column and a diagonal off taps it already takes, bounds them by a luma it does not re-derive, and
 //certifies a crossing off .b without a sample of its own.
 texture texAutoDilate { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
-sampler AutoDilate { Texture = texAutoDilate; };
+sampler AutoDilate { Texture = texAutoDilate; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 #if AutoMaskEdgeHold == 1
 //The held edge's counter, ping-ponged as the drift pair is: the closing reads last frame's value and
@@ -470,12 +470,12 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 	storage2D<uint> AutoMotionHist { Texture = texAutoMotionHist; };
 	texture texAutoStat { Width = 1; Height = 1; Format = r32f; };
 	storage2D<float> AutoStatStore { Texture = texAutoStat; };
-	sampler MotionStat { Texture = texAutoStat; };
+	sampler MotionStat { Texture = texAutoStat; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	//The step measured off that histogram, one frame behind exactly as the share is: .r the committed
 	//step, .g the answer it is being compared against and .b the frames that answer has stood for.
 	texture texAutoStep { Width = 1; Height = 1; Format = RGBA32F; };
 	storage2D<float4> AutoStepStore { Texture = texAutoStep; };
-	sampler AutoStep { Texture = texAutoStep; };
+	sampler AutoStep { Texture = texAutoStep; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	storage2D<float4> AutoAccumStore { Texture = texAutoAccumB; };
 	//How far the average sits from the frame, in deadbands: the drift ramp's top and the bound the
 	//average is held inside, so a lag the ramp cannot read is never stored.
@@ -503,16 +503,16 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		storage2D<uint> AutoLevelCount { Texture = texAutoLevelCount; };
 		texture texAutoLevel { Width = 1; Height = 1; Format = RGBA32F; };
 		storage2D<float4> AutoLevelStore { Texture = texAutoLevel; };
-		sampler AutoLevel { Texture = texAutoLevel; };
+		sampler AutoLevel { Texture = texAutoLevel; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	#endif
 #else
 	//Motion reduction targets: coarse downscale and 1x1 global coverage statistic. The coarse target is
 	//two readings, .r the share of the block that changed and .g the share that could have, so the
 	//reduce below divides the sums rather than averaging a ratio of them.
 	texture texMotionCoarse { Width = 16; Height = 16; Format = RGBA8; };
-	sampler MotionCoarse { Texture = texMotionCoarse; };
+	sampler MotionCoarse { Texture = texMotionCoarse; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	texture texMotionStat { Width = 1; Height = 1; Format = RGBA8; };
-	sampler MotionStat { Texture = texMotionStat; };
+	sampler MotionStat { Texture = texMotionStat; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 #endif
 
 //The shared verdict arithmetic, from `AutoMask.fxh`. Included here because the dialect has no forward
@@ -538,25 +538,26 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 	//The accumulator as compute, plus the moved-pixel count the gate reads. The bounds guard is a
 	//predicate rather than an early return, since a barrier must sit in uniform flow control; and compute
 	//has no implicit derivatives, so every sample names its level.
-	[numthreads(64, 4, 1)]
+	[numthreads(16, 16, 1)]
 	void CS_Accum(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 	{
 		//The dispatch rounds up, so the last group can cover pixels outside the frame.
 		bool live = (tid.x < BUFFER_WIDTH && tid.y < BUFFER_HEIGHT);
+		int2 pixel = int2(tid.xy);
 		float2 texcoord = (float2(tid.xy) + 0.5) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
-		float3 now = tex2Dlod(ReShade::BackBuffer, float4(texcoord, 0.0, 0.0)).rgb;
+		float3 now = tex2Dfetch(ReShade::BackBuffer, pixel).rgb;
 		//The history carries the mask in its alpha, so only the rgb is the frame the comparison wants.
 		#if AutoMaskDiagnostics == 1
 			//The level readout needs that alpha as well, so it takes the whole read.
-			float4 historyRead = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0));
+			float4 historyRead = tex2Dfetch(AutoHistory, pixel);
 			float3 before = historyRead.rgb;
 		#else
-			float3 before = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).rgb;
+			float3 before = tex2Dfetch(AutoHistory, pixel).rgb;
 		#endif
 		//The stored offset against the frame it was taken from, which is `before`: adding it back gives
 		//the average the ramp reads.
-		float3 drift = tex2Dlod(AutoDriftA, float4(texcoord, 0.0, 0.0)).rgb + before;
+		float3 drift = tex2Dfetch(AutoDriftA, pixel).rgb + before;
 		//The comparison subtracts the level counts, not the quantized colours: those differ by a float
 		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive. The history
 		//is 8-bit, so only the live sample is quantized onto that grid.
@@ -581,7 +582,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		float deadband = AutoMaskDeadband();
 		[branch]
 		if (AutoMaskAutoStep)
-			deadband = clamp(tex2Dlod(AutoStep, float4(0.5, 0.5, 0.0, 0.0)).r, 1.0, 8.0);
+			deadband = clamp(tex2Dfetch(AutoStep, int2(0, 0)).r, 1.0, 8.0);
 		//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 		bool upright = false;
 		#if AutoMaskDepthMotion == 1
@@ -592,7 +593,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 				//hide the drawing as it hides it in the picture. Under an upscaler, widen the comparison to
 				//the 3x3 neighbourhood of last frame's depth at internal-texel stride to absorb Halton jitter.
 				float depthNow = ReShade::GetLinearizedDepth(texcoord);
-				float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
+				float depthBefore = tex2Dfetch(AutoDepth, pixel).r;
 				float depthScale = AutoMaskDepthScale();
 				float depthMin = depthBefore;
 				float depthMax = depthBefore;
@@ -650,7 +651,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		float gain = AutoMaskRate(AutoMaskRise);
 		float cost = AutoMaskRate(AutoMaskFall);
 
-		float4 prev = tex2Dlod(AutoAccumA, float4(texcoord, 0.0, 0.0));
+		float4 prev = tex2Dfetch(AutoAccumA, pixel);
 		float conf = prev.r;
 		float held = prev.g;
 
@@ -667,7 +668,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 				earn = gain * AUTOMASK_SEED_SHARE;
 		}
 
-		float live_share = tex2Dlod(MotionStat, float4(0.5, 0.5, 0.0, 0.0)).r;
+		float live_share = tex2Dfetch(MotionStat, int2(0, 0)).r;
 		bool drawn = AutoMaskDrawn(live_share);
 
 		float2 state = AutoMaskDecay(conf, held, stable > 0.5, drawn, earn, cost);
@@ -1559,8 +1560,8 @@ technique AutoMask
 		//Counts every moved pixel, and does the accumulator's own work in the same dispatch.
 		pass {
 			ComputeShader = CS_Accum;
-			DispatchSizeX = (BUFFER_WIDTH + 63) / 64;
-			DispatchSizeY = (BUFFER_HEIGHT + 3) / 4;
+			DispatchSizeX = (BUFFER_WIDTH + 15) / 16;
+			DispatchSizeY = (BUFFER_HEIGHT + 15) / 16;
 		}
 	#else
 		pass {

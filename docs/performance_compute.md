@@ -37,6 +37,10 @@ Three facts follow, and none is in `docs/performance.md`:
 - **The compute path has no reduce passes at all.** `PS_Motion` (27) and `PS_MotionAvg` (24) are replaced
   by `CS_Accum`'s in-pass tally and `CS_Finish` (66); the technique is `CS_Accum`, `CS_Finish` and the
   two closings.
+- **`CS_Accum` dispatches `16×16` threadgroups (`[numthreads(16, 16, 1)]`) with `tex2Dfetch` centre
+  loads.** Matching 2D texture/UAV tiling (`0.188 ms`) and switching integer-indexed centre/1×1 reads
+  from `tex2Dlod` to `tex2Dfetch` (plus `POINT` filtering on data samplers) cut the `AutoMask` technique
+  time from `0.209 ms` (masked) / `0.197 ms` (unmasked) to `0.179 ms` on an RTX 5090.
 
 ## 2. The depth witness is per-pixel reconstruction, with dead work skipped
 
