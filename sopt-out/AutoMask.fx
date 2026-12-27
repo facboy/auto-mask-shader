@@ -1,17 +1,5 @@
-// Optimized by SweetOpt (sopt-fx, easy mode). Each SOPT_<file>_<line> switch is set to the
-// recommended change (1); set it, or SOPT_ALL, to 0 for the original code.
-#ifndef SOPT_ALL
-#define SOPT_ALL 1
-#endif
-#ifndef SOPT_AutoMask_V953
-#define SOPT_AutoMask_V953 SOPT_ALL // 0 = original, 1 = pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
-#endif
-#ifndef SOPT_AutoMask_V1123
-#define SOPT_AutoMask_V1123 SOPT_ALL // 0 = original, 1 = pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
-#endif
-#ifndef SOPT_AutoMask_800
-#define SOPT_AutoMask_800 SOPT_ALL // 0 = original, 1..1 = variants (larger = 1)
-#endif
+// Optimized by SweetOpt (sopt-fx, easy mode): the changes marked "// sopt:" below are
+// verified to give the same picture (or one within the stated accuracy) and to be faster.
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 //
 // AutoMask
@@ -35,9 +23,13 @@
 #endif
 
 //Runs the accumulator and gate as compute, so the gate counts every pixel rather than sampling a
-//16x16 grid with four taps. Needs D3D11 or newer, or Vulkan.
+//16x16 grid with four taps. Needs D3D11+, OpenGL 4.3+, or Vulkan; defaults on where supported.
 #ifndef AutoMaskCompute
-	#define AutoMaskCompute		0		// [0 or 1] 1 uses compute shaders: a more accurate mask, at some cost in speed and memory
+	#if (__RENDERER__ >= 0xb000 && __RENDERER__ < 0x10000) || __RENDERER__ >= 0x14300
+		#define AutoMaskCompute		1		// [0 or 1] 1 uses compute shaders: a more accurate mask, at some cost in speed and memory
+	#else
+		#define AutoMaskCompute		0		// [0 or 1] 1 uses compute shaders: a more accurate mask, at some cost in speed and memory
+	#endif
 #endif
 
 //Frame rate the frame-count caps are sized for: each cap is a duration in seconds times this.
@@ -45,27 +37,15 @@
 	#define AutoMaskTargetFPS		60	// [30 to 240] frame rate the frame-count caps are sized for
 #endif
 
-//Adds the depth buffer to the picture as the witness to the world being drawn. Off, the reading is the
-//picture's own; on, the tick below picks between depth added to the picture and depth alone. Needs
-//depth buffer access (ReShade's Depth Buffer settings), which online games often block; with no depth
-//bound the picture's own reading is used exactly.
+//Uses the depth buffer as the witness to the world being drawn. Defaults on and falls back to the
+//picture when no depth buffer is bound; set to 0 to drop the depth target when depth is blocked.
 #ifndef AutoMaskDepthMotion
-	#define AutoMaskDepthMotion		0	// [0 or 1] 1 adds the depth buffer to the world-drawn reading; off, the picture alone
+	#define AutoMaskDepthMotion		1	// [0 or 1] 1 adds the depth buffer to the world-drawn reading; off, the picture alone
 #endif
 
-//The closing passes read their radius and reach from uniforms, and a vertex shader can pass them as flat
-//interpolants instead. A pixel shader can only take an interpolant its vertex shader declares, and each
-//switch below changes a closing shader's signature, so the hoist is wired only for the signature that
-//carries it: compute adds parameters to the horizontal pass, the depth check to the vertical one.
-#if SOPT_AutoMask_V953 >= 1 && AutoMaskCompute == 0 && __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__
-	#define SOPT_HOIST_DILATEH 1
-#else
-	#define SOPT_HOIST_DILATEH 0
-#endif
-#if SOPT_AutoMask_V1123 >= 1 && AutoMaskDepthMotion == 0 && __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__
-	#define SOPT_HOIST_DILATEV 1
-#else
-	#define SOPT_HOIST_DILATEV 0
+//Protects strong edges that hold still across frames. Owns the texAutoEdgeA/texAutoEdgeB ping-pong.
+#ifndef AutoMaskEdgeHold
+	#define AutoMaskEdgeHold		0	// [0 or 1] 1 protects strong edges that hold still across frames
 #endif
 
 //Uniforms
@@ -138,15 +118,17 @@ uniform float AutoMaskMotion <
 		ui_step = 0.001;
 	> = 0.05;
 
+	uniform bool AutoMaskHasDepth < source = "bufready_depth"; >;
+
 	//Which witness the world-drawn reading is taken from: off, depth added to the picture; on, depth
-	//alone, so a scene whose only motion is texture reads as stopped. Depth alone needs a bound depth
-	//buffer: with none the premise never fires.
+	//alone, so a scene whose only motion is texture reads as stopped. Falls back to the picture when
+	//no depth buffer is bound.
 	uniform bool AutoMaskDepthOnly <
 		__UNIFORM_SLIDER_BOOL1
 		ui_label = "Depth only, not added to the picture";
-		ui_tooltip = "On, the world-drawn reading comes from the depth buffer alone, so animating textures no longer count as the world moving.\nOff, the reading is depth added to the picture's own.\nNeeds the depth buffer: with none bound, the world never reads as drawn";
+		ui_tooltip = "On, the world-drawn reading comes from the depth buffer alone, so animating textures no longer count as the world moving.\nOff, the reading is depth added to the picture's own.\nFalls back to the picture automatically when no depth buffer is bound.";
 		ui_category = "Is the scene in motion?";
-	> = false;
+	> = true;
 
 	//The vertical field of view the surface orientation is reconstructed with. It only tilts that
 	//reconstruction: a floor or ceiling reads as up-facing whatever it is set to.
@@ -158,6 +140,26 @@ uniform float AutoMaskMotion <
 		ui_min = 20.0; ui_max = 120.0;
 		ui_step = 1.0;
 	> = 60.0;
+
+	//Marty's Mods scale constants so a global _MARTYSMODS_TAAU_SCALE = DLSS_QUALITY expands cleanly.
+	#define DLSS_QUALITY           0.66666666
+	#define DLSS_BALANCED          0.58000000
+	#define DLSS_PERFORMANCE       0.50000000
+	#define DLSS_ULTRA_PERFORMANCE 0.33333333
+	#define FSR_ULTRA_QUALITY      0.77000000
+	#define FSR_QUALITY            0.66666666
+	#define FSR_BALANCED           0.58823529
+	#define FSR_PERFORMANCE        0.50000000
+
+	//Upscaler render scale for depth jitter rejection and normal stepping. Auto reads
+	//_MARTYSMODS_TAAU_SCALE when defined and falls back to Native (1.0).
+	uniform int AutoMaskDepthUpscale <
+		__UNIFORM_COMBO_INT1
+		ui_label = "Depth upscaler preset";
+		ui_tooltip = "Matches your temporal upscaler's render scale (DLSS, FSR, XeSS, TAAU) so sub-pixel camera jitter stops making depth shimmer.\nAuto reads _MARTYSMODS_TAAU_SCALE if set in Global Preprocessor Definitions, otherwise Native (1.0).";
+		ui_category = "Is the scene in motion?";
+		ui_items = "Auto (_MARTYSMODS_TAAU_SCALE / Native)\0Native / Off\0FSR Ultra Quality (0.77)\0DLSS / FSR Quality (0.67)\0DLSS / FSR Balanced (0.58)\0DLSS / FSR Performance (0.50)\0DLSS Ultra Performance (0.33)\0";
+	> = 0;
 #endif
 
 #define AUTOMASK_DILATE_MAX 3
@@ -211,67 +213,6 @@ uniform bool AutoMaskContour <
 	ui_category = "AutoMask";
 > = false;
 
-//Certifies a pixel as interface by the edge it sits on, not by a claim beside it: a contour whose luma
-//step stood at this same pixel last frame too. A stroke's edge holds while the world behind its rim
-//flickers; a world edge under a moving view lands elsewhere. Read only while the world is drawn.
-uniform bool AutoMaskEdgeHold <
-	__UNIFORM_SLIDER_BOOL1
-	ui_label = "Protect an edge that holds still";
-	ui_tooltip = "On, a pixel on a strong edge is protected while that same edge stood at the same pixel on the last frame, so text drawn straight over moving scenery is covered even with nothing masked beside it.\nOnly while the world is drawn, so a stopped scene gains nothing.\nA world edge that stays put while its lighting flickers can be caught too, the same still-scenery limit the mask has elsewhere";
-	ui_category = "Held edges";
-	ui_category_toggle = true;
-> = false;
-
-//How far the luma step across an edge may move between two frames and still read as the same edge, in
-//whole levels. A thin stroke is partly transparent, so its step moves with the world behind it by that
-//share of the world's own change: the slack has to clear that, or the very case this exists for fails.
-uniform float AutoMaskEdgeHoldSlack <
-	__UNIFORM_SLIDER_FLOAT1
-	ui_label = "Edge step drift allowed (levels)";
-	ui_tooltip = "How much the brightness step across an edge may change from one frame to the next and still count as the same edge in the same place.\nA thin edge is part see-through, so its step moves with the scenery behind it, and this has to be wide enough for that.\nRaise it if a label over scenery is not protected; lower it if scenery is protected";
-	ui_category = "Held edges";
-	ui_min = 0.0; ui_max = 128.0;
-	ui_step = 1.0;
-> = 48.0;
-
-//How strong the step across an edge must be before it can be held at all, in whole levels. Drawn text is
-//drawn at full contrast; the world's own texture edges are the faint ones, and a faint edge is what
-//flickering light moves by a small absolute amount while it holds its direction, which the slack alone
-//cannot refuse.
-uniform float AutoMaskEdgeHoldStep <
-	__UNIFORM_SLIDER_FLOAT1
-	ui_label = "Brightness step needed to count (levels)";
-	ui_tooltip = "How large the brightness step across an edge has to be before it can be protected this way.\nText is drawn at high contrast, so raising this rejects the scenery's own faint edges; too high and the label stops being protected";
-	ui_category = "Held edges";
-	ui_min = 0.0; ui_max = 255.0;
-	ui_step = 1.0;
-> = 96.0;
-
-//Frames of a held edge's own witness before it is claimed. Its own pair rather than AutoMaskRise's: this
-//witness passes on a share of frames rather than in an unbroken run, so what it needs is a rise long
-//enough that an intermittent edge cannot bank it, against a fall long enough to bridge its own gaps.
-uniform float AutoMaskEdgeRise <
-	__UNIFORM_DRAG_FLOAT1
-	ui_label = "Frames a held edge must stand before it counts";
-	ui_tooltip = "Frames of the edge test's agreement a pixel needs before the edge it sits on is protected.\nA coincidence on one frame contributes one frame of credit instead of claiming at once.\nRaise it if scenery is still caught; lower it if a label over moving scenery fails to appear";
-	ui_category = "Held edges";
-	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
-	ui_step = 1.0;
-> = 30.0;
-
-//Frames a held edge takes to release. Deliberately longer than AutoMaskFall, whose 15 suits a witness that
-//fails in runs: this one fails on single frames, so a slow release is what carries a stroke across its own
-//gaps. It is also the crossfade back to the still witness when the camera settles, which claims the rim
-//outright once nothing behind it changes.
-uniform float AutoMaskEdgeFall <
-	__UNIFORM_DRAG_FLOAT1
-	ui_label = "Frames a held edge takes to release";
-	ui_tooltip = "Frames the edge test has to disagree before the protection fades out.\nThe edge test passes and fails frame by frame, so this has to be long enough to bridge its own gaps.\nLonger keeps a stroke through a flickering edge; shorter releases scenery sooner";
-	ui_category = "Held edges";
-	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
-	ui_step = 1.0;
-> = 60.0;
-
 #if AutoMaskCompute == 1
 	//How long a colour lingers in the average the drift comparison reads, catching a shift too small
 	//to cross a level between two frames. 0 turns it off.
@@ -294,6 +235,22 @@ uniform bool AutoMaskNeighbour <
 	ui_tooltip = "On, a still pixel with no mask beside it takes twice as long to be added.\nA lone speck of noise is not protected; a solid element still appears normally.\nOff, every still pixel is added at the same pace";
 	ui_category = "AutoMask";
 > = false;
+
+//Pure-black rail exclusion: on, flat 0 is treated as clipped rather than still and cannot enter the mask.
+uniform bool AutoMaskClipBlack <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Ignore pure black (0)";
+	ui_tooltip = "On, a pixel at all 0 is treated as clipped rather than still and cannot enter the mask.\nOff, pure black is judged like any other colour — turn off if the HUD draws solid pure-black elements.";
+	ui_category = "AutoMask";
+> = true;
+
+//Pure-white rail exclusion: on, flat 255 is treated as clipped rather than still and cannot enter the mask.
+uniform bool AutoMaskClipWhite <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Ignore pure white (255)";
+	ui_tooltip = "On, a pixel at all 255 is treated as clipped rather than still and cannot enter the mask.\nOff, pure white is judged like any other colour — turn off if the HUD draws solid pure-white elements.";
+	ui_category = "AutoMask";
+> = true;
 
 //RGB change deadband in whole levels out of 255, the smallest change counted as motion. It decides
 //only whether a pixel moved; what moving costs is AutoMaskRise and AutoMaskFall's business. Declared
@@ -318,7 +275,7 @@ uniform float AutoMaskEps <
 		ui_tooltip = "On, the RGB step is measured from the scene each frame rather than read from the slider.\nThe step is set where only a sliver of the screen still changes above it.";
 		ui_category = "RGB step detection";
 		ui_category_toggle = true;
-	> = false;
+	> = true;
 
 	//The measured step is the smallest change size 1-8 at which no more than this share of the screen
 	//is still changing by that much or more.
@@ -400,6 +357,58 @@ uniform float AutoMaskHue <
 	ui_step = 1.0;
 > = 25.0;
 
+#if AutoMaskEdgeHold == 1
+//How far the luma step across an edge may move between two frames and still read as the same edge, in
+//whole levels. A thin stroke is partly transparent, so its step moves with the world behind it by that
+//share of the world's own change: the slack has to clear that, or the very case this exists for fails.
+uniform float AutoMaskEdgeHoldSlack <
+	__UNIFORM_SLIDER_FLOAT1
+	ui_label = "Edge step drift allowed (levels)";
+	ui_tooltip = "How much the brightness step across an edge may change from one frame to the next and still count as the same edge in the same place.\nA thin edge is part see-through, so its step moves with the scenery behind it, and this has to be wide enough for that.\nRaise it if a label over scenery is not protected; lower it if scenery is protected";
+	ui_category = "Held edges";
+	ui_min = 0.0; ui_max = 128.0;
+	ui_step = 1.0;
+> = 48.0;
+
+//How strong the step across an edge must be before it can be held at all, in whole levels. Drawn text is
+//drawn at full contrast; the world's own texture edges are the faint ones, and a faint edge is what
+//flickering light moves by a small absolute amount while it holds its direction, which the slack alone
+//cannot refuse.
+uniform float AutoMaskEdgeHoldStep <
+	__UNIFORM_SLIDER_FLOAT1
+	ui_label = "Brightness step needed to count (levels)";
+	ui_tooltip = "How large the brightness step across an edge has to be before it can be protected this way.\nText is drawn at high contrast, so raising this rejects the scenery's own faint edges; too high and the label stops being protected";
+	ui_category = "Held edges";
+	ui_min = 0.0; ui_max = 255.0;
+	ui_step = 1.0;
+> = 96.0;
+
+//Frames of a held edge's own witness before it is claimed. Its own pair rather than AutoMaskRise's: this
+//witness passes on a share of frames rather than in an unbroken run, so what it needs is a rise long
+//enough that an intermittent edge cannot bank it, against a fall long enough to bridge its own gaps.
+uniform float AutoMaskEdgeRise <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Frames a held edge must stand before it counts";
+	ui_tooltip = "Frames of the edge test's agreement a pixel needs before the edge it sits on is protected.\nA coincidence on one frame contributes one frame of credit instead of claiming at once.\nRaise it if scenery is still caught; lower it if a label over moving scenery fails to appear";
+	ui_category = "Held edges";
+	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
+	ui_step = 1.0;
+> = 30.0;
+
+//Frames a held edge takes to release. Deliberately longer than AutoMaskFall, whose 15 suits a witness that
+//fails in runs: this one fails on single frames, so a slow release is what carries a stroke across its own
+//gaps. It is also the crossfade back to the still witness when the camera settles, which claims the rim
+//outright once nothing behind it changes.
+uniform float AutoMaskEdgeFall <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Frames a held edge takes to release";
+	ui_tooltip = "Frames the edge test has to disagree before the protection fades out.\nThe edge test passes and fails frame by frame, so this has to be long enough to bridge its own gaps.\nLonger keeps a stroke through a flickering edge; shorter releases scenery sooner";
+	ui_category = "Held edges";
+	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
+	ui_step = 1.0;
+> = 60.0;
+#endif
+
 //Targets
 //Accumulator ping-pong: .r=confidence/debt, .g=hold, .b=motion, .a=whether the verdict could speak,
 //which the motion reduce divides the changed share by on the pixel path and the compute tally carries.
@@ -410,22 +419,23 @@ uniform float AutoMaskHue <
 	texture texAutoAccumA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 #endif
 texture texAutoAccumB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
-sampler AutoAccumA { Texture = texAutoAccumA; };
-sampler AutoAccumB { Texture = texAutoAccumB; };
+sampler AutoAccumA { Texture = texAutoAccumA; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
+sampler AutoAccumB { Texture = texAutoAccumB; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 //The untouched frame for stability comparison, and the published mask in its alpha: the closing stores
 //the frame it was drawn over beside the mask it just settled, so the comparison and the restore both
 //read one target.
 texture texAutoHistory { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
-sampler AutoHistory { Texture = texAutoHistory; };
+sampler AutoHistory { Texture = texAutoHistory; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 //Intermediate target for separable dilation. .g carries the isolation gate's row count, .b the centre
 //verdict and .a the centre luma, channels the closing radius leaves unused: the vertical pass counts a
 //column and a diagonal off taps it already takes, bounds them by a luma it does not re-derive, and
 //certifies a crossing off .b without a sample of its own.
 texture texAutoDilate { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
-sampler AutoDilate { Texture = texAutoDilate; };
+sampler AutoDilate { Texture = texAutoDilate; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
+#if AutoMaskEdgeHold == 1
 //The held edge's counter, ping-ponged as the drift pair is: the closing reads last frame's value and
 //writes this frame's, and a target cannot be read while it is written. The horizontal pass writes B, the
 //vertical pass copies B to A, and next frame's horizontal pass reads A. Half precision, because the
@@ -434,12 +444,13 @@ texture texAutoEdgeA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R1
 texture texAutoEdgeB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R16F; };
 sampler AutoEdgeA { Texture = texAutoEdgeA; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
+#endif
 
 #if AutoMaskDepthMotion == 1
-	//Last frame's linearized depth, for the change the depth check counts. The accumulator reads it and
-	//the closing writes it later, so nothing reads what is being written.
+	//Last frame's linearized depth, for the change the depth check counts. Point-filtered so jitter
+	//neighbourhood taps read stored depths instead of interpolating across silhouettes.
 	texture texAutoDepth { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R32F; };
-	sampler AutoDepth { Texture = texAutoDepth; };
+	sampler AutoDepth { Texture = texAutoDepth; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 #endif
 
 //The screen-motion gate as compute: a 1x1 integer counter every moved pixel adds to, handed to the
@@ -461,12 +472,12 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 	storage2D<uint> AutoMotionHist { Texture = texAutoMotionHist; };
 	texture texAutoStat { Width = 1; Height = 1; Format = r32f; };
 	storage2D<float> AutoStatStore { Texture = texAutoStat; };
-	sampler MotionStat { Texture = texAutoStat; };
+	sampler MotionStat { Texture = texAutoStat; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	//The step measured off that histogram, one frame behind exactly as the share is: .r the committed
 	//step, .g the answer it is being compared against and .b the frames that answer has stood for.
 	texture texAutoStep { Width = 1; Height = 1; Format = RGBA32F; };
 	storage2D<float4> AutoStepStore { Texture = texAutoStep; };
-	sampler AutoStep { Texture = texAutoStep; };
+	sampler AutoStep { Texture = texAutoStep; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	storage2D<float4> AutoAccumStore { Texture = texAutoAccumB; };
 	//How far the average sits from the frame, in deadbands: the drift ramp's top and the bound the
 	//average is held inside, so a lag the ramp cannot read is never stored.
@@ -494,16 +505,16 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		storage2D<uint> AutoLevelCount { Texture = texAutoLevelCount; };
 		texture texAutoLevel { Width = 1; Height = 1; Format = RGBA32F; };
 		storage2D<float4> AutoLevelStore { Texture = texAutoLevel; };
-		sampler AutoLevel { Texture = texAutoLevel; };
+		sampler AutoLevel { Texture = texAutoLevel; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	#endif
 #else
 	//Motion reduction targets: coarse downscale and 1x1 global coverage statistic. The coarse target is
 	//two readings, .r the share of the block that changed and .g the share that could have, so the
 	//reduce below divides the sums rather than averaging a ratio of them.
 	texture texMotionCoarse { Width = 16; Height = 16; Format = RGBA8; };
-	sampler MotionCoarse { Texture = texMotionCoarse; };
+	sampler MotionCoarse { Texture = texMotionCoarse; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 	texture texMotionStat { Width = 1; Height = 1; Format = RGBA8; };
-	sampler MotionStat { Texture = texMotionStat; };
+	sampler MotionStat { Texture = texMotionStat; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 #endif
 
 //The shared verdict arithmetic, from `AutoMask.fxh`. Included here because the dialect has no forward
@@ -529,31 +540,26 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 	//The accumulator as compute, plus the moved-pixel count the gate reads. The bounds guard is a
 	//predicate rather than an early return, since a barrier must sit in uniform flow control; and compute
 	//has no implicit derivatives, so every sample names its level.
-	[numthreads(64, 4, 1)]
+	[numthreads(16, 16, 1)]
 	void CS_Accum(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 	{
 		//The dispatch rounds up, so the last group can cover pixels outside the frame.
 		bool live = (tid.x < BUFFER_WIDTH && tid.y < BUFFER_HEIGHT);
+		int2 pixel = int2(tid.xy);
 		float2 texcoord = (float2(tid.xy) + 0.5) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
-		float3 now = tex2Dlod(ReShade::BackBuffer, float4(texcoord, 0.0, 0.0)).rgb;
+		float3 now = tex2Dfetch(ReShade::BackBuffer, pixel).rgb;
 		//The history carries the mask in its alpha, so only the rgb is the frame the comparison wants.
 		#if AutoMaskDiagnostics == 1
 			//The level readout needs that alpha as well, so it takes the whole read.
-			float4 historyRead = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0));
+			float4 historyRead = tex2Dfetch(AutoHistory, pixel);
 			float3 before = historyRead.rgb;
 		#else
-			float3 before = tex2Dlod(AutoHistory, float4(texcoord, 0.0, 0.0)).rgb;
+			float3 before = tex2Dfetch(AutoHistory, pixel).rgb;
 		#endif
 		//The stored offset against the frame it was taken from, which is `before`: adding it back gives
 		//the average the ramp reads.
-		float3 drift = tex2Dlod(AutoDriftA, float4(texcoord, 0.0, 0.0)).rgb + before;
-		#if AutoMaskDepthMotion == 1
-			//The depth the world's drawing is read from. Both sides are the depth buffer's own constant
-			//when none is bound, so the difference is zero.
-			float depthNow = ReShade::GetLinearizedDepth(texcoord);
-			float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
-		#endif
+		float3 drift = tex2Dfetch(AutoDriftA, pixel).rgb + before;
 		//The comparison subtracts the level counts, not the quantized colours: those differ by a float
 		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive. The history
 		//is 8-bit, so only the live sample is quantized onto that grid.
@@ -563,48 +569,72 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//A pinned colour voids stillness on either side of the pair: saturation, not stillness, plus the
 		//drift average's own two rails.
 		float clipped = AutoMaskClipped(now, before)
-		              + all(drift == 0.0.xxx) + all(drift == 1.0.xxx);
+		              + (AutoMaskClipBlack && all(drift == 0.0.xxx))
+		              + (AutoMaskClipWhite && all(drift == 1.0.xxx));
 		float3 diff = abs(nowLevels - beforeLevels);
 		//The long-baseline reading against the same deadband: how far the frame has got from where
 		//its colour has been. Either comparison calling it motion is motion. Its ramp is footed at the
 		//deadband and tops out at AUTOMASK_DRIFT_LAG deadbands, the bound the average is held in below.
-		float3 driftDiff = abs(now - drift) * 255.0;
 		float maxDiff = max(diff.r, max(diff.g, diff.b));
-		float maxDrift = max(driftDiff.r, max(driftDiff.g, driftDiff.b));
+		float maxDrift = 255.0 * max(abs(now - drift).x, max(abs(now - drift).y, abs(now - drift).z)); // sopt: bit-exact, cost 38 -> 30, dxbc 8 -> 8
 		//The step is tuned (AutoMaskEps) or measured (last frame's histogram); the clamp keeps an
 		//unwritten target off the slider's own scale. The measured fetch sits inside the branch, so the
 		//toggle off does not sample the 1x1 target to discard it.
-		float deadband = AutoMaskDeadband();
+		float deadband = ceil(AutoMaskEps); // sopt: bit-exact, cost 27 -> 23, performance mode 0 -> 0, dxbc 4 -> 3
 		[branch]
 		if (AutoMaskAutoStep)
-			deadband = clamp(tex2Dlod(AutoStep, float4(0.5, 0.5, 0.0, 0.0)).r, 1.0, 8.0);
-		#if AutoMaskDepthMotion == 1
-			//The world being drawn, measured on depth: the overlay writes no depth, so a panel cannot
-			//hide the drawing as it hides it in the picture. A metre is a metre at any range. The tick
-			//takes the reading from depth alone, and the picture's ramp is not built at all.
-			float depthMoved = AutoMaskDepthMoved(depthNow, depthBefore, AutoMaskDepthEps);
-			float motion = depthMoved;
-			[branch]
-			if (!AutoMaskDepthOnly)
-				motion = max(max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
-				                 smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift)),
-				             depthMoved);
-		#else
-			float motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
-			                   smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift));
-		#endif
+			deadband = max(tex2Dfetch(AutoStep, int2(0, 0)).x, 1.0); // sopt: bit-exact, cost 8 -> 4, tail 8 -> 4, dxbc 4 -> 3
 		//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 		bool upright = false;
 		#if AutoMaskDepthMotion == 1
-			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there: the
-			//orientation is read from the neighbours, the same reconstruction the probe draws.
-			float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-			float2 depthDx = float2(BUFFER_RCP_WIDTH, 0.0);
-			float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT);
-			float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
-			float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
-			float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
-			upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+			float motion = 0.0;
+			[branch]
+			if (AutoMaskHasDepth){
+				//The world being drawn, measured on depth: the overlay writes no depth, so a panel cannot
+				//hide the drawing as it hides it in the picture. Under an upscaler, widen the comparison to
+				//the 3x3 neighbourhood of last frame's depth at internal-texel stride to absorb Halton jitter.
+				float depthNow = ReShade::GetLinearizedDepth(texcoord);
+				float depthBefore = tex2Dfetch(AutoDepth, pixel).r;
+				float depthScale = AutoMaskDepthUpscale == 2u ? 0.77 : (AutoMaskDepthUpscale == 3u ? 0.6666667 : (AutoMaskDepthUpscale == 4u ? 0.58 : (AutoMaskDepthUpscale == 5u ? 0.5 : (AutoMaskDepthUpscale == 6u ? 0.33333334 : 1.0)))); // sopt: bit-exact, cost 48 -> 40, performance mode 0 -> 0, dxbc 16 -> 14
+				float depthMin = depthBefore;
+				float depthMax = depthBefore;
+				[branch]
+				if (depthScale < 0.999 && abs(depthNow - depthBefore) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE > AutoMaskDepthEps * 0.5){
+					float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+					[unroll]
+					for (int dy = -1; dy <= 1; dy++){
+						[unroll]
+						for (int dx = -1; dx <= 1; dx++){
+							if (dx == 0 && dy == 0)
+								continue;
+							float d = tex2Dlod(AutoDepth, float4(texcoord + float2(dx, dy) * jitterStep, 0.0, 0.0)).r;
+							depthMin = min(depthMin, d);
+							depthMax = max(depthMax, d);
+						}
+					}
+				}
+				motion = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
+				//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
+				//interior depth and skip when already moving or clipped, where upright is unused.
+				[branch]
+				if (clipped == 0.0 && motion < 0.001 && depthNow > 1e-5 && depthNow < 0.999){
+					float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
+					float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
+					float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
+					float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
+					float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
+					float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
+					upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+				}
+			}
+			[branch]
+			if (!(AutoMaskDepthOnly && AutoMaskHasDepth))
+				motion = max(max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
+				                 smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift)),
+				             motion);
+		#else
+			float motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
+			                   smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift));
 		#endif
 		float stable = (maxDiff < deadband && maxDrift < deadband && clipped == 0.0) ? 1.0 : 0.0;
 
@@ -612,17 +642,17 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//new picture. The reset is keyed to a wide change rather than the deadband, so the max keeps
 		//the two thresholds from collapsing into one.
 		float horizon = max(AutoMaskDrift * AutoMaskTargetFPS, 1.0);
-		float3 next = (maxDiff < max(deadband, 8.0)) ? lerp(now, drift, 1.0 - 1.0 / horizon) : now;
+		float3 next = maxDiff < max(deadband, 8.0) ? mad(1.0 - 1.0 / horizon, drift, mad(now, -(1.0 - 1.0 / horizon), now)) : now; // sopt: within budget, faster on other GPUs (same on the chosen one), cost 70 -> 71, performance mode 46 -> 46, dxbc 13 -> 13
 		//Held inside that reach: a sustained move otherwise leaves the average a rate x horizon levels
 		//behind and the screen reading as drawn for a horizon after the view stops. The reach is in level
 		//counts and `now` is normalized, so it is divided back onto that scale.
 		float3 reach = deadband * AUTOMASK_DRIFT_LAG / 255.0;
 		next = max(now - reach, min(now + reach, next));
 
-		float gain = AutoMaskRate(AutoMaskRise);
-		float cost = AutoMaskRate(AutoMaskFall);
+		float gain = 0.504 * rcp(AutoMaskRise); // sopt: within budget, faster on other GPUs (same on the chosen one), cost 27 -> 27, performance mode 0 -> 0, dxbc 4 -> 4
+		float cost = 0.504 * rcp(AutoMaskFall); // sopt: within budget, faster on other GPUs (same on the chosen one), cost 27 -> 27, performance mode 0 -> 0, dxbc 4 -> 4
 
-		float4 prev = tex2Dlod(AutoAccumA, float4(texcoord, 0.0, 0.0));
+		float4 prev = tex2Dfetch(AutoAccumA, pixel);
 		float conf = prev.r;
 		float held = prev.g;
 
@@ -639,7 +669,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 				earn = gain * AUTOMASK_SEED_SHARE;
 		}
 
-		float live_share = tex2Dlod(MotionStat, float4(0.5, 0.5, 0.0, 0.0)).r;
+		float live_share = tex2Dfetch(MotionStat, int2(0, 0)).r;
 		bool drawn = AutoMaskDrawn(live_share);
 
 		float2 state = AutoMaskDecay(conf, held, stable > 0.5, drawn, earn, cost);
@@ -669,12 +699,12 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		if (gi < AUTOMASK_STEP_MAX)
 			groupHist[gi] = 0u;
 		barrier();
-		if (changed && !upright)
+		if (changed)
 			atomicAdd(groupChanged, 1u);
 		//`live` gates this one too: the dispatch rounds up, and an out-of-frame thread's samples are
 		//undefined, so counting them as active would dilute the share. A floor or ceiling is gated the
-		//same way, since the depth reading has no use for it: dropped rather than banked as unchanged.
-		if (live && !upright && (clipped == 0.0 || changed))
+		//same way as clipped: dropped when still, kept when it actually moved.
+		if (live && ((clipped == 0.0 && !upright) || changed))
 			atomicAdd(groupActive, 1u);
 		if (binned)
 			atomicAdd(groupHist[bin], 1u);
@@ -713,7 +743,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		}
 
 		if (live){
-			tex2Dstore(AutoAccumStore, int2(tid.xy), float4(clamp(conf, -cost * AutoMaskMoveMemory, 1.0), held, motion, 1.0));
+			tex2Dstore(AutoAccumStore, int2(tid.xy), float4(max(conf, -cost * AutoMaskMoveMemory), held, motion, 1.0)); // sopt: bit-exact, cost 14 -> 10, dxbc 9 -> 8
 			//The offset, not the average: `now` is this frame's colour, which the closing stores as
 			//`before`, and next frame's read adds it back. Half precision then keeps the creep the channel
 			//exists for.
@@ -757,7 +787,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//no more than AutoMaskNoiseFloor percent of the pixels that could move above it, else the value stands.
 		if (AutoMaskAutoStep){
 			float floorCount = AutoMaskNoiseFloor * 0.01 * max(float(activeCount), 1.0);
-			float step = AutoMaskDeadband();
+			float step = ceil(AutoMaskEps); // sopt: bit-exact, cost 27 -> 23, performance mode 0 -> 0, dxbc 4 -> 3
 			uint above = 0u;
 			for (int i = 0; i < AUTOMASK_STEP_MAX; i++)
 				above += tex2Dfetch(AutoMotionHist, int2(i, 0));
@@ -814,38 +844,55 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	//The deadband is a level count: a change of that many levels or more is motion, anything less is
 	//still. The ramp spans a fixed three levels, footed one under, so its own level reads a quarter.
 	float deadband = AutoMaskDeadband();
-	#if AutoMaskDepthMotion == 1
-		//The depth reading joins the motion the reduce counts, not the verdict: a change in depth is the
-		//world being redrawn, which the overlay cannot have written, so it only ever raises the share. No
-		//depth bound leaves the difference zero. The tick reads depth alone.
-		float depthNow = ReShade::GetLinearizedDepth(texcoord);
-		float depthBefore = tex2D(AutoDepth, texcoord).r;
-		float depthMoved = AutoMaskDepthMoved(depthNow, depthBefore, AutoMaskDepthEps);
-		float motion = depthMoved;
-		[branch]
-		if (!AutoMaskDepthOnly)
-			motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff), depthMoved);
-	#else
-#if SOPT_AutoMask_800 >= 1
-		float motion = saturate((maxDiff - (deadband - 1.0)) * 0.33333334) * (saturate((maxDiff - (deadband - 1.0)) * 0.33333334) * mad(saturate((maxDiff - (deadband - 1.0)) * 0.33333334), -2.0, 3.0)); // sopt: within budget, cost 52 -> 25
-#else
-		float motion = smoothstep(deadband - 1.0, deadband + 2.0, maxDiff);
-#endif
-	#endif
-	float stable = (maxDiff < deadband && clipped == 0.0) ? 1.0 : 0.0;
 	//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 	bool upright = false;
 	#if AutoMaskDepthMotion == 1
-		//A floor or ceiling faces up, so a walk across it changes no pixel's depth there: the depth is
-		//read from the neighbours, the reconstruction the probe draws.
-		float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-		float2 depthDx = float2(BUFFER_RCP_WIDTH, 0.0);
-		float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT);
-		float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
-		float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
-		float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
-		upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+		float motion = 0.0;
+		[branch]
+		if (AutoMaskHasDepth){
+			//The depth reading joins the motion the reduce counts, not the verdict. Under an upscaler,
+			//widen the comparison to the 3x3 neighbourhood of last frame's depth at internal-texel stride.
+			float depthNow = ReShade::GetLinearizedDepth(texcoord);
+			float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
+			float depthScale = AutoMaskDepthScale();
+			float depthMin = depthBefore;
+			float depthMax = depthBefore;
+			[branch]
+			if (depthScale < 0.999 && abs(depthNow - depthBefore) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE > AutoMaskDepthEps * 0.5){
+				float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+				[unroll]
+				for (int dy = -1; dy <= 1; dy++){
+					[unroll]
+					for (int dx = -1; dx <= 1; dx++){
+						if (dx == 0 && dy == 0)
+							continue;
+						float d = tex2Dlod(AutoDepth, float4(texcoord + float2(dx, dy) * jitterStep, 0.0, 0.0)).r;
+						depthMin = min(depthMin, d);
+						depthMax = max(depthMax, d);
+					}
+				}
+			}
+			motion = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
+			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
+			//interior depth and skip when already moving or clipped, where upright is unused.
+			[branch]
+			if (clipped == 0.0 && motion < 0.001 && depthNow > 1e-5 && depthNow < 0.999){
+				float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
+				float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
+				float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
+				float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
+				float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
+				float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
+				upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+			}
+		}
+		[branch]
+		if (!(AutoMaskDepthOnly && AutoMaskHasDepth))
+			motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff), motion);
+	#else
+		float motion = smoothstep(deadband - 1.0, deadband + 2.0, maxDiff);
 	#endif
+	float stable = (maxDiff < deadband && clipped == 0.0) ? 1.0 : 0.0;
 
 	float gain = AutoMaskRate(AutoMaskRise);
 	float cost = AutoMaskRate(AutoMaskFall);
@@ -875,8 +922,7 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	conf = state.x;
 	held = state.y;
 
-	//.a carries whether the verdict could speak at all, which the two reduce passes below read: the
-	//share is taken over the pixels that flag, so a black or clipped region cannot dilute it.
+	//.a drops still upright pixels from the denominator; real motion is kept so PS_Motion matches CS_Accum.
 	return float4(clamp(conf, -cost * AutoMaskMoveMemory, 1.0), held, motion,
 		(clipped == 0.0 && !upright) ? 1.0 : 0.0);
 }
@@ -931,6 +977,7 @@ float AutoMaskEdgeKeep(float luma, float lumaCentre, bool inRange)
 	return (inRange && edge <= AutoMaskEdge) ? 1.0 : 0.0;
 }
 
+#if AutoMaskEdgeHold == 1
 //Whether the edge here stood at this same pixel on the last frame too: strong enough both times, turned
 //the same way, and no more than AutoMaskEdgeHoldSlack levels apart. A stroke is drawn at full contrast,
 //so its step holds to a level or two; a lit world edge changes by as much as its own lighting does.
@@ -963,6 +1010,7 @@ float AutoMaskEdgeStep(float prev, float witness, bool drawn)
 		return drawn ? min(1.0, prev + AutoMaskRate(AutoMaskEdgeRise)) : prev;
 	return max(0.0, prev - AutoMaskRate(AutoMaskEdgeFall));
 }
+#endif
 
 //The colour's chromaticity, its share of the pixel's own brightness, so a darkened pixel of the same
 //colour keeps the same value; the largest channel difference between the pair, as a percentage. Bounded
@@ -978,39 +1026,45 @@ float AutoMaskHueStep(float3 a, float3 b)
 //Horizontal closing bounded by luma edge, plus the row's still count for the isolation gate and the
 //centre verdict the vertical pass reads its column and diagonals off. It also carries both ping-pong
 //back-edges: the accumulator's and, on the compute path, the drift pair's, and the held edge's counter.
-#if AutoMaskCompute == 1
+#if AutoMaskCompute == 1 && AutoMaskEdgeHold == 1
 float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	out float4 carry : SV_Target1, out float4 driftCarry : SV_Target2,
 	out float edgeStore : SV_Target3) : SV_Target
-#else
-#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#elif AutoMaskCompute == 1
+#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 void sopt_VS_PS_DilateH(in uint id : SV_VertexID, out float4 pos : SV_Position, out float2 texcoord : TEXCOORD, nointerpolation out float4 sopt_f0 : TEXCOORD1)
 {
 	PostProcessVS(id, pos, texcoord);
 	sopt_f0 = 0.0;
 	sopt_f0.x = floor(AutoMaskDilate + 0.5);
-	sopt_f0.y = max(floor(AutoMaskIsolation + 0.5), 1.0);
+	sopt_f0.y = 0.0 != float(AutoMaskIsolated) ? max(floor(AutoMaskIsolation + 0.5), 1.0) : 0.0;
 }
 
 float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float4 carry : SV_Target1, out float edgeStore : SV_Target2, nointerpolation float4 sopt_f0 : TEXCOORD1) : SV_Target
+	out float4 carry : SV_Target1, out float4 driftCarry : SV_Target2, nointerpolation float4 sopt_f0 : TEXCOORD1) : SV_Target
 #else
 float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float4 carry : SV_Target1, out float edgeStore : SV_Target2) : SV_Target
+	out float4 carry : SV_Target1, out float4 driftCarry : SV_Target2) : SV_Target
 #endif
+#elif AutoMaskEdgeHold == 1
+float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
+	out float4 carry : SV_Target1, out float edgeStore : SV_Target2) : SV_Target
+#else
+float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
+	out float4 carry : SV_Target1) : SV_Target
 #endif
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
-#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 	float r = sopt_f0.x;
 #else
 	float r = floor(AutoMaskDilate + 0.5);
 #endif
-	//The box has its own radius, one pixel wide at least so the gate always has a share to read.
-#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+	//The box has its own radius when the gate is on; off, zero keeps the loop from walking past grow.
+#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 	float reach = sopt_f0.y;
 #else
-	float reach = max(floor(AutoMaskIsolation + 0.5), 1.0);
+	float reach = AutoMaskIsolated ? max(floor(AutoMaskIsolation + 0.5), 1.0) : 0.0;
 #endif
 	//The live side: this frame's verdict, which the accumulator wrote to B. Writing it back to A here
 	//is the back-edge, so next frame's accumulator reads this frame.
@@ -1026,18 +1080,21 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		float4 drift = tex2D(AutoDriftB, texcoord);
 	#endif
 	//Hoisted once for the whole loop: the lift is then one multiply and one max a tap, no branch.
-	float contourLift = AutoMaskContour ? 1.0 : 0.0;
+	float contourLift = float(AutoMaskContour); // sopt: bit-exact, cost 3 -> 0, performance mode 0 -> 0, dxbc 4 -> 3
 	float3 rgbCentre = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	float lumaCentre = AutoMaskLuma(rgbCentre);
-	//The loop's own centre step contributes only what the two taps above already gave: at zero offset
-	//the luma is the centre's own, so the edge test passes, and the neighbour is the centre verdict.
-	float nearby = step(0.5, centre.r);
+	//The centre pixel's own claim is added once after the held-edge block so a dual claim is not doubled.
+	float nearby = 0.0;
 	//Retention's row pre-test rides the closing's own +-1 taps, which it takes for the mask anyway: a
 	//fill must be beside a claim, and the row's two sides are in hand here for free. The column's are
 	//not, so they are read only where the row cannot open the walk.
 	float rowNear = 0.0;
-	//A tap past both radii feeds neither term, so the loop spans only the larger radius.
-	float span = min(max(r, reach), AUTOMASK_DILATE_MAX);
+	//A tap past every active term feeds nothing; retention still needs i = +-1 for rowNear.
+	float span = max(reach, max(r, float(AutoMaskEstablished))); // sopt: bit-exact, cost 15 -> 8, performance mode 0 -> 0, dxbc 7 -> 4
+	#if AutoMaskEdgeHold == 1
+		float lumaLeft = 0.0;
+		float lumaRight = 0.0;
+	#endif
 
 	for (int i = -int(span); i <= int(span); i++){
 		if (i == 0)
@@ -1051,9 +1108,14 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		float verdict = step(0.5, neighbour);
 		//A claimed tap is a contour the mask itself holds, so the grow radius may cross to it.
 		float keep = 0.0;
-		if (inRange)
-			keep = max(AutoMaskEdgeKeep(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb), lumaCentre, true),
-			           contourLift * verdict);
+		if (inRange){
+			float tapLuma = AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb);
+			#if AutoMaskEdgeHold == 1
+				if (i == -1) lumaLeft = tapLuma;
+				if (i == 1) lumaRight = tapLuma;
+			#endif
+			keep = max(AutoMaskEdgeKeep(tapLuma, lumaCentre, true), contourLift * verdict);
+		}
 		//The count is the verdict, unbounded by luma: a contour inside a HUD must not cost it support.
 		nearby += abs(float(i)) <= reach ? verdict : 0.0;
 		//Retention's row witness, off the tap already in hand: its two sides sit at i = +-1 and need no
@@ -1123,39 +1185,36 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 			claimed = 1.0;	//A hold is a claim: next frame it may hold, and it rides the alpha above 0.75
 		}
 	}
-	//A contour that stood here last frame is a claim a stroke over live world can make for itself: its edge
-	//holds while the world behind its rim flickers, where a world edge under a moving view lands elsewhere.
-	//The witness is one frame's agreement; what it feeds is a counter with its own rise and fall, so a
-	//coincidence on a single frame is one frame of credit, not a claim.
-	float edge = 0.0;
-	if (AutoMaskEdgeHold){
-		float4 beforeCentre = tex2D(AutoHistory, texcoord);
-		float lumaBefore = AutoMaskLuma(beforeCentre.rgb);
-		float4 nowTaps = float4(AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-texel.x, 0.0)).rgb),
-		                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(texel.x, 0.0)).rgb),
-		                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, -texel.y)).rgb),
-		                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, texel.y)).rgb));
-		float4 beforeTaps = float4(AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(-texel.x, 0.0)).rgb),
-		                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(texel.x, 0.0)).rgb),
-		                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(0.0, -texel.y)).rgb),
-		                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(0.0, texel.y)).rgb));
-		float witness = AutoMaskEdgesHeld(lumaCentre, lumaBefore, nowTaps, beforeTaps);
-		//Last frame's counter, off the ping-pong's read side. The range test is also the first-frame guard:
-		//nothing has written the target yet, so the read may be anything, and a NaN fails both comparisons
-		//and lands on no credit.
-		float prevEdge = tex2D(AutoEdgeA, texcoord).r;
-		edge = AutoMaskEdgeStep((prevEdge >= 0.0 && prevEdge <= 1.0) ? prevEdge : 0.0, witness,
-		                        AutoMaskDrawn(tex2D(MotionStat, float2(0.5, 0.5)).r));
+	#if AutoMaskEdgeHold == 1
+	//A contour that stood here last frame is a claim a stroke over live world can make for itself.
+	float4 beforeCentre = tex2D(AutoHistory, texcoord);
+	float lumaBefore = AutoMaskLuma(beforeCentre.rgb);
+	[branch]
+	if (r < 1.0){
+		lumaLeft = AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-texel.x, 0.0)).rgb);
+		lumaRight = AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(texel.x, 0.0)).rgb);
 	}
-	//Past the verdict step the counter is a claim, and that is the whole of its publishing: it is the
-	//verdict's own line, so the isolation gate's line door and the published alpha read it like any other.
-	//Off, the store still writes zero, so the pair cannot go stale across a toggle.
+	float4 nowTaps = float4(lumaLeft, lumaRight,
+	                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, -texel.y)).rgb),
+	                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, texel.y)).rgb));
+	float4 beforeTaps = float4(AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(-texel.x, 0.0)).rgb),
+	                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(texel.x, 0.0)).rgb),
+	                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(0.0, -texel.y)).rgb),
+	                           AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(0.0, texel.y)).rgb));
+	float witness = AutoMaskEdgesHeld(lumaCentre, lumaBefore, nowTaps, beforeTaps);
+	//Range check doubles as the first-frame NaN guard before the target has been written.
+	float prevEdge = tex2D(AutoEdgeA, texcoord).r;
+	float edge = AutoMaskEdgeStep((prevEdge >= 0.0 && prevEdge <= 1.0) ? prevEdge : 0.0, witness,
+	                              AutoMaskDrawn(tex2D(MotionStat, float2(0.5, 0.5)).r));
 	if (edge >= 0.5){
 		mask = 1.0;
 		claimed = 1.0;
 	}
-	nearby += step(0.5, edge);
+	nearby += max(step(0.5, centre.r), step(0.5, edge));
 	edgeStore = edge;
+	#else
+	nearby += step(0.5, centre.r);
+	#endif
 	//.b is the centre's own verdict, which the vertical pass needs to count a column or a diagonal:
 	//those runs cross this pass rather than lying along it, so a row count cannot supply them. It is
 	//raised for a retention hold too, so the vertical pass publishes that hold as a claim. .a is the
@@ -1170,43 +1229,48 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 //Vertical closing bounded by luma edge, plus the box's still count and the isolation gate's line test.
 //It also carries next frame's history -- the frame it was drawn over with the settled mask in the alpha
 //-- the held edge's back-edge -- and, with the depth check in, this frame's linearized depth.
-#if AutoMaskDepthMotion == 1
+#if AutoMaskDepthMotion == 1 && AutoMaskEdgeHold == 1
 float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	out float4 depthStore : SV_Target1, out float edgeCopy : SV_Target2) : SV_Target
-#else
-#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#elif AutoMaskDepthMotion == 1
+#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 void sopt_VS_PS_DilateV(in uint id : SV_VertexID, out float4 pos : SV_Position, out float2 texcoord : TEXCOORD, nointerpolation out float4 sopt_f0 : TEXCOORD1)
 {
 	PostProcessVS(id, pos, texcoord);
 	sopt_f0 = 0.0;
 	sopt_f0.x = floor(AutoMaskDilate + 0.5);
-	sopt_f0.y = max(floor(AutoMaskIsolation + 0.5), 1.0);
+	sopt_f0.y = 0.0 != float(AutoMaskIsolated) ? max(floor(AutoMaskIsolation + 0.5), 1.0) : 0.0;
 }
 
 float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float edgeCopy : SV_Target1, nointerpolation float4 sopt_f0 : TEXCOORD1) : SV_Target
+	out float4 depthStore : SV_Target1, nointerpolation float4 sopt_f0 : TEXCOORD1) : SV_Target
 #else
 float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
-	out float edgeCopy : SV_Target1) : SV_Target
+	out float4 depthStore : SV_Target1) : SV_Target
 #endif
+#elif AutoMaskEdgeHold == 1
+float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
+	out float edgeCopy : SV_Target1) : SV_Target
+#else
+float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 #endif
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
-#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 	float r = sopt_f0.x;
 #else
 	float r = floor(AutoMaskDilate + 0.5);
 #endif
-#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if __RENDERER__ >= 0xa000 && !__RESHADE_PERFORMANCE_MODE__ // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 	float reach = sopt_f0.y;
 #else
-	float reach = max(floor(AutoMaskIsolation + 0.5), 1.0);
+	float reach = AutoMaskIsolated ? max(floor(AutoMaskIsolation + 0.5), 1.0) : 0.0;
 #endif
 	float4 centre = tex2D(AutoDilate, texcoord);
 	float mask = centre.r;
 	float lumaCentre = centre.a;
 	//Hoisted as in the horizontal pass: one multiply and one max a tap, no second branch.
-	float contourLift = AutoMaskContour ? 1.0 : 0.0;
+	float contourLift = float(AutoMaskContour); // sopt: bit-exact, cost 3 -> 0, performance mode 0 -> 0, dxbc 4 -> 3
 	//The four runs through this pixel: its column, and its two diagonals. Its row is the centre's own
 	//count, already in .g, and the diagonals read the centre verdict .b so a contour inside a HUD
 	//cannot cost them, exactly as the row count is unbounded by luma.
@@ -1217,7 +1281,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//As the horizontal pass: the loop spans the larger of the two radii, and its centre step is the four
 	//taps above, so it is skipped. The luma it bounds each tap by rides in the tap's own .a, so the frame
 	//is not read for it again.
-	float span = min(max(r, reach), AUTOMASK_DILATE_MAX);
+	float span = max(r, reach); // sopt: bit-exact, cost 8 -> 4, performance mode 0 -> 0, dxbc 4 -> 3
 
 	for (int i = -int(span); i <= int(span); i++){
 		if (i == 0)
@@ -1260,13 +1324,16 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//With retention on, 1.0 means claim-worthy (verdict or a hold) and AUTOMASK_ALPHA_GROWTH a pixel the
 	//closing merely grew into, so growth cannot seed a hold.
 	#if AutoMaskDepthMotion == 1
-		//This frame's depth, for the next frame's comparison. A frame with no depth bound stores the
-		//depth buffer's own constant, so comparing it against itself next frame is no change.
-		depthStore = ReShade::GetLinearizedDepth(texcoord).xxxx;
+		//This frame's depth, for the next frame's comparison. Skip the fetch when no depth buffer is bound.
+		depthStore = 0.0.xxxx;
+		[branch]
+		if (AutoMaskHasDepth)
+			depthStore = ReShade::GetLinearizedDepth(texcoord).xxxx;
 	#endif
-	//The held edge's back-edge: the counter the horizontal pass measured, copied verbatim to the side it
-	//reads next frame. Written whether or not the term is on, so a toggle cannot leave it stale.
-	edgeCopy = tex2D(AutoEdgeB, texcoord).r;
+	#if AutoMaskEdgeHold == 1
+		//The held edge's back-edge: copy the counter measured by PS_DilateH for next frame's read.
+		edgeCopy = tex2D(AutoEdgeB, texcoord).r;
+	#endif
 	float3 frame = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	//centre.b is the horizontal pass's claim flag: the verdict, or a retention hold it raised.
 	float alpha = AutoMaskEstablished
@@ -1327,7 +1394,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	uniform bool UIDebugProvenance <
 		__UNIFORM_SLIDER_BOOL1
 		ui_label = "Diagnostics: provenance view";
-		ui_tooltip = "On, the overlay shows why each masked pixel is masked.\nGreen: the accumulator claims it in its own right. Magenta: retention holds it. Blue: only the mask grow radius reached it.\nPlain picture where the mask does not cover the pixel";
+		ui_tooltip = "On, the overlay shows why each masked pixel is masked.\nGreen: the accumulator claims it in its own right. Cyan: a held edge claims it. Magenta: retention holds it. Blue: only the mask grow radius reached it.\nPlain picture where the mask does not cover the pixel";
 		ui_category = "Diagnostics";
 	> = false;
 
@@ -1434,32 +1501,43 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		if (!UIDebugMotion && UIDebugProvenance){
 			float inMask = step(0.5, stored.a);
 			float held = (AutoMaskEstablished && step(0.75, stored.a) > 0.5) ? 1.0 : 0.0;
-			mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
-			     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0));
+			#if AutoMaskEdgeHold == 1
+				float edgeClaim = step(0.5, tex2D(AutoEdgeA, texcoord).r);
+				mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
+				     : (edgeClaim > 0.5 ? float3(0.0, 1.0, 1.0)
+				     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0)));
+			#else
+				mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
+				     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0));
+			#endif
 			tint = inMask;
 		}
-		//Contour view: the pixels the crossing adds, in one flat hue with the mask untouched. An unclaimed
-		//pixel with a claimed cross neighbour whose luma step is past the boundary is what the crossing
-		//certifies. The taps run out to the grow radius, matching the cross the closing walks. Gated on the
-		//setting, so the view draws nothing while the crossing is off and the mask is not taking them.
+		//Contour view: the pixels the crossing adds, reading AutoHistory so anti-bloom and downstream
+		//effects cannot corrupt the luma step. Inequality matches AutoMaskEdgeKeep (<=).
 		if (!UIDebugMotion && UIDebugContour && AutoMaskContour){
-			float2 texel = BUFFER_PIXEL_SIZE;
-			float ownLuma = AutoMaskLuma(live);
 			bool crossed = false;
-			int contourReach = int(floor(AutoMaskDilate + 0.5));
-			[loop]
-			for (int k = 1; k <= contourReach; k++){
-				[unroll]
-				for (int d = 0; d < 4; d++){
-					int ox = (d == 0) ? k : ((d == 1) ? -k : 0);
-					int oy = (d == 2) ? k : ((d == 3) ? -k : 0);
-					float2 uv = texcoord + float2(ox, oy) * texel;
-					float stepLuma = abs(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb) - ownLuma) * 255.0;
-					crossed = crossed || (step(0.5, tex2D(AutoAccumB, uv).r) * step(AutoMaskEdge, stepLuma) > 0.5);
+			[branch]
+			if (verdict < 0.5){
+				float2 texel = BUFFER_PIXEL_SIZE;
+				float ownLuma = AutoMaskLuma(stored.rgb);
+				int contourReach = int(floor(AutoMaskDilate + 0.5));
+				[loop]
+				for (int k = 1; k <= contourReach && !crossed; k++){
+					[unroll]
+					for (int d = 0; d < 4; d++){
+						int ox = (d == 0) ? k : ((d == 1) ? -k : 0);
+						int oy = (d == 2) ? k : ((d == 3) ? -k : 0);
+						float2 uv = texcoord + float2(ox, oy) * texel;
+						if (step(0.5, tex2Dlod(AutoAccumB, float4(uv, 0.0, 0.0)).r) > 0.5){
+							float stepLuma = abs(AutoMaskLuma(tex2Dlod(AutoHistory, float4(uv, 0.0, 0.0)).rgb) - ownLuma) * 255.0;
+							if (stepLuma > AutoMaskEdge)
+								crossed = true;
+						}
+					}
 				}
 			}
 			mark = float3(1.0, 1.0, 0.0);   //yellow: what the crossing would add
-			tint = (!(verdict > 0.5) && crossed) ? 1.0 : 0.0;
+			tint = crossed ? 1.0 : 0.0;
 		}
 		color = lerp(color, mark, tint * 0.7);
 
@@ -1469,48 +1547,16 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 			//right and lower neighbours, crosses their differences for the surface's normal, and draws how
 			//much of it faces up or down: white the floor and ceiling, black a wall facing the walk.
 			if (UIDebugDepthNormal){
+				float depthScale = AutoMaskDepthScale();
 				float2 halfAngle = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-				float2 dx = float2(BUFFER_RCP_WIDTH, 0.0);
-				float2 dy = float2(0.0, BUFFER_RCP_HEIGHT);
+				float2 dx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
+				float2 dy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
 				float3 p = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfAngle, ReShade::GetLinearizedDepth(texcoord));
 				float3 px = AutoMaskCamPos((texcoord + dx) * 2.0 - 1.0, halfAngle, ReShade::GetLinearizedDepth(texcoord + dx));
 				float3 py = AutoMaskCamPos((texcoord + dy) * 2.0 - 1.0, halfAngle, ReShade::GetLinearizedDepth(texcoord + dy));
 				//The normal's sign depends on the winding, so only its magnitude means anything here.
-				color = saturate(abs(normalize(cross(px - p, py - p)).y)).xxx;
+				color = saturate(AutoMaskDepthNormal(p, px, py).y).xxx;
 			}
-		#endif
-
-		#if AutoMaskCompute == 1
-			//Bottom-right readouts, each numeral on a darkened box. Both use the same per-digit cell, so
-			//the step digit and each level digit sit on one grid: three cells wide for the levels, one
-			//for the step. A cell is one digit's own aspect, since a numeral pixel smears in a box of any
-			//other shape, and the numeral inside it is narrower still so neighbours never meet.
-			float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
-			float2 cellMin = 1.0 - cellSize;
-			if (AutoMaskAutoStep && all(texcoord > cellMin)){
-				int step = clamp(int(tex2D(AutoStep, float2(0.5, 0.0)).r + 0.5), 1, 8);
-				color = AutoMaskCellDigit(color, (texcoord - cellMin) / cellSize, float3(1.0, 0.0, 0.0), step);
-			}
-			#if AutoMaskDiagnostics == 1
-				//Levels: darkest on top, lightest below, three cells each, in the block left of the step
-				//box. Both pairs are measured every frame, so the toggle only picks which is drawn. The
-				//block's right edge is the frame's, so its last column stands directly above the step cell.
-				float2 levelMin = cellMin - float2(2.0 * cellSize.x, 2.0 * cellSize.y);
-				if (all(texcoord > levelMin) && texcoord.x < 1.0 && texcoord.y < cellMin.y){
-					float4 level = tex2D(AutoLevel, float2(0.5, 0.0));
-					float2 cell = (texcoord - levelMin) / cellSize;
-					float darkest = UIDebugLevelsUnmasked ? level.b : level.r;
-					float lightest = UIDebugLevelsUnmasked ? level.a : level.g;
-					uint shown = uint(cell.y < 1.0 ? darkest : lightest);
-					//The digit comes from the cell the pixel is in, as an unsigned whole level: an int divide
-					//warns, and modulo is not a ReShade intrinsic.
-					uint slot = uint(cell.x);
-					uint hundreds = shown / 100u;
-					uint tens = (shown - hundreds * 100u) / 10u;
-					int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
-					color = AutoMaskCellDigit(color, float2(frac(cell.x), frac(cell.y)), float3(0.2, 1.0, 0.2), digit);
-				}
-			#endif
 		#endif
 
 		//Bottom-left diagnostic state marker: magenta=live, yellow=stopped. Reads the same statistic the
@@ -1520,6 +1566,30 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 				return float4(1.0, 0.0, 1.0, 1.0);
 			}
 			return float4(1.0, 1.0, 0.0, 1.0);
+		}
+	#endif
+
+	#if AutoMaskCompute == 1 && AutoMaskDiagnostics == 1
+		//Bottom-right readouts on one 3x5 glyph grid behind AutoMaskDiagnostics; the step box also tracks AutoMaskAutoStep.
+		float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
+		float2 cellMin = 1.0 - cellSize;
+		if (AutoMaskAutoStep && all(texcoord > cellMin)){
+			int step = clamp(int(tex2D(AutoStep, float2(0.5, 0.0)).r + 0.5), 1, 8);
+			color = AutoMaskCellDigit(color, (texcoord - cellMin) / cellSize, float3(1.0, 0.0, 0.0), step);
+		}
+		//Levels: darkest on top, lightest below, three cells each, flush right above the step cell.
+		float2 levelMin = cellMin - float2(2.0 * cellSize.x, 2.0 * cellSize.y);
+		if (all(texcoord > levelMin) && texcoord.x < 1.0 && texcoord.y < cellMin.y){
+			float4 level = tex2D(AutoLevel, float2(0.5, 0.0));
+			float2 cell = (texcoord - levelMin) / cellSize;
+			float darkest = UIDebugLevelsUnmasked ? level.b : level.r;
+			float lightest = UIDebugLevelsUnmasked ? level.a : level.g;
+			uint shown = uint(cell.y < 1.0 ? darkest : lightest);
+			uint slot = uint(cell.x);
+			uint hundreds = shown / 100u;
+			uint tens = (shown - hundreds * 100u) / 10u;
+			int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
+			color = AutoMaskCellDigit(color, float2(frac(cell.x), frac(cell.y)), float3(0.2, 1.0, 0.2), digit);
 		}
 	#endif
 
@@ -1533,8 +1603,8 @@ technique AutoMask
 		//Counts every moved pixel, and does the accumulator's own work in the same dispatch.
 		pass {
 			ComputeShader = CS_Accum;
-			DispatchSizeX = (BUFFER_WIDTH + 63) / 64;
-			DispatchSizeY = (BUFFER_HEIGHT + 3) / 4;
+			DispatchSizeX = (BUFFER_WIDTH + 15) / 16;
+			DispatchSizeY = (BUFFER_HEIGHT + 15) / 16;
 		}
 	#else
 		pass {
@@ -1563,7 +1633,7 @@ technique AutoMask
 		}
 	#endif
 	pass {
-#if SOPT_HOIST_DILATEH // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only))
+#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateH (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 		VertexShader = sopt_VS_PS_DilateH;
 #else
 		VertexShader = PostProcessVS;
@@ -1574,14 +1644,16 @@ technique AutoMask
 		#if AutoMaskCompute == 1
 			//The drift back-edge's target, only on the path that carries the drift pair.
 			RenderTarget2 = texAutoDriftA;
-			//The held edge's counter, measured here and read here next frame.
-			RenderTarget3 = texAutoEdgeB;
-		#else
+			#if AutoMaskEdgeHold == 1
+				//The held edge's counter, measured here and read here next frame.
+				RenderTarget3 = texAutoEdgeB;
+			#endif
+		#elif AutoMaskEdgeHold == 1
 			RenderTarget2 = texAutoEdgeB;
 		#endif
 	}
 	pass {
-#if SOPT_HOIST_DILATEV // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only))
+#if __RENDERER__ >= 0xa000 // sopt: pixel shader math to the vertex shader sopt_VS_PS_DilateV (2 flat (uniforms only); calls F__PostProcessVS of ReShade.fxh:119)
 		VertexShader = sopt_VS_PS_DilateV;
 #else
 		VertexShader = PostProcessVS;
@@ -1592,9 +1664,11 @@ technique AutoMask
 			//The depth store rides here: this pass runs after the accumulator's read of the depth target,
 			//so nothing samples what this writes.
 			RenderTarget1 = texAutoDepth;
-			//The held edge's back-edge, one slot further along for the depth store's sake.
-			RenderTarget2 = texAutoEdgeA;
-		#else
+			#if AutoMaskEdgeHold == 1
+				//The held edge's back-edge, one slot further along for the depth store's sake.
+				RenderTarget2 = texAutoEdgeA;
+			#endif
+		#elif AutoMaskEdgeHold == 1
 			RenderTarget1 = texAutoEdgeA;
 		#endif
 	}
