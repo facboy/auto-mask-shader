@@ -16,57 +16,53 @@ Companions: `docs/performance.md` (the default path's measured cost, and the byt
 
 | entry point | variant | slots |
 | --- | --- | ---: |
-| `CS_Accum` | compute | 197 |
-| `CS_Accum` | compute + depth | 258 |
+| `CS_Accum` | compute | 199 |
+| `CS_Accum` | compute + depth | 353 |
 | `PS_Accum` | pixel | 92 |
-| `PS_Accum` | pixel + depth | 151 |
-| `PS_DilateH` | pixel | 266 |
-| `PS_DilateH` | compute | 269 |
-| `PS_DilateV` | pixel | 79 |
-| `PS_DilateV` | pixel + depth | 83 |
+| `PS_Accum` | pixel + depth | 244 |
+| `PS_DilateH` | pixel | 169 |
+| `PS_DilateH` | compute | 173 |
+| `PS_DilateV` | pixel | 78 |
+| `PS_DilateV` | pixel + depth | 86 |
 | `CS_Finish` | compute | 66 |
 
 Three facts follow, and none is in `docs/performance.md`:
 
-- **The depth switch adds 61 slots to `CS_Accum` and 59 to `PS_Accum`.** The block is the size of the
-  rest of `PS_Accum` put together; §2 is what it does.
-- **`PS_DilateH` is the heaviest pass on both paths.** 266 slots on the pixel path and 269 on the compute
-  path, against `CS_Accum`'s 197; `docs/performance.md` §16 is the block that put it there. Its 103 slots
-  are the held edge's, and they are static: with that box clear the branch is not entered, so an off
-  build pays the code size and none of the taps.
+- **The depth switch adds 154 slots to `CS_Accum` and 152 to `PS_Accum`.** The block includes the
+  upscaler 3×3 jitter neighbourhood check (guarded on the centre pixel clearing half `AutoMaskDepthEps`)
+  and the normal-based upright exclusion; §2 is what it does.
+- **`CS_Accum` is the heaviest pass on the shipped compute+depth build.** 353 slots against `PS_DilateH`'s
+  173 (with `AutoMaskEdgeHold=0` default). When `AutoMaskEdgeHold=1` is enabled, `PS_DilateH` rises to
+  279–281 slots (`docs/performance.md` §16).
 - **The compute path has no reduce passes at all.** `PS_Motion` (27) and `PS_MotionAvg` (24) are replaced
   by `CS_Accum`'s in-pass tally and `CS_Finish` (66); the technique is `CS_Accum`, `CS_Finish` and the
   two closings.
 
-## 2. The depth witness is per-pixel reconstruction, its picture ramp now skipped
+## 2. The depth witness is per-pixel reconstruction, with dead work skipped
 
 With `AutoMaskDepthMotion` on, both accumulators run the same block: `ReShade::GetLinearizedDepth` at the
-pixel and at each of its right and lower neighbours (three buffer fetches), `tex2Dlod(AutoDepth, …)` for
-the previous frame's depth, three `AutoMaskCamPos` calls — each building a ray and dividing the depth by
-that ray's length — a `cross`/`normalize`/`abs` for the surface normal, and `AutoMaskDepthMoved` on the
-centre pair. That is the 59–61 slots, at full resolution, in the accumulator — the second-heaviest pass
-on the compute path, behind the closing's 269; `docs/performance.md` §1 covers the closing's loop and the
-accumulator's sample counts.
+pixel and `tex2Dlod(AutoDepth, …)` for the previous frame's depth, an optional 3×3 neighbourhood fetch of
+`AutoDepth` when an upscaler preset is active, two neighbour depth fetches for `AutoMaskDepthInvariant`,
+three `AutoMaskCamPos` calls, a `cross`/`normalize`/`abs` for the surface normal, and `AutoMaskDepthMoved`
+on the centre pair.
 
-Three things in the block are worth arguing, and one of them is now built:
+Four optimizations keep its runtime cost down:
 
-- **`AutoMaskDepthOnly` now skips the picture ramp rather than overriding it.** `motion` was written as
-  `AutoMaskDepthOnly ? AutoMaskDepthMoved(...) : max(motion, AutoMaskDepthMoved(...))`, so the picture's
-  own ramp and the drift comparison's were computed either way and the `max` discarded them when the tick
-  was on; fxc flattens that small a body to a `movc`, so a plain `if` did not help. Both accumulators now
-  build the ramp inside `[branch] if (!AutoMaskDepthOnly)`, the one directive fxc honours as real flow
-  control. The rest of the block is not skippable — `maxDiff` still feeds `stable` and next frame's
-  average, `maxDrift` still feeds `stable`, and both still feed the histogram — so the saving is the ramp,
-  not the block. `docs/performance.md` §11 is the landed account.
-- **The orientation is inherent, not folded.** `AutoMaskDepthInvariant` decides up-facing from the two
-  neighbour depths, and `AutoMaskCamPos`' ray direction is `texcoord`, so both the direction and its
-  length vary per pixel — there is no read of the centre alone that answers it and nothing to hoist.
-- **The ray lengths vary with the pixel.** A `sqrt` and a `div` per `AutoMaskCamPos` call look hoistable
-  and are not: `offset` is `texcoord`, so the three ray lengths differ per pixel. The only constants are
-  `halfAngle` and the two buffer offsets.
-
-The honest reading of the depth block is that it is ~60 slots doing a real per-pixel job, and the
-depth-only branch is the one saving with a clear shape.
+- **`AutoMaskDepthOnly` skips the picture ramp rather than overriding it.** `motion` is built inside
+  `[branch] if (!(AutoMaskDepthOnly && AutoMaskHasDepth))`, so the picture's own ramp and the drift
+  comparison's are skipped when depth alone is the witness. The rest of the block still runs because
+  `maxDiff` and `maxDrift` feed `stable`, next frame's average, and the histogram. `docs/performance.md`
+  §11 is the landed account.
+- **The upscaler 3×3 `AutoDepth` loop skips pixels already inside half `AutoMaskDepthEps`.** Widening
+  `[depthMin, depthMax]` around `depthBefore` can only reduce `moved`, so when
+  `abs(depthNow - depthBefore) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE <= AutoMaskDepthEps * 0.5`,
+  `AutoMaskDepthMoved` is guaranteed to return `0.0` and all eight `R32F` fetches are skipped.
+- **Normal reconstruction skips clipped and already-moving pixels.** `upright` only feeds the denominator
+  when `clipped == 0.0 && motion < 0.001`, so the block is guarded on
+  `[branch] if (clipped == 0.0 && motion < 0.001 && depthNow > 1e-5 && depthNow < 0.999)`.
+- **`AutoMaskCamPos` uses `rsqrt(dot(ray, ray))`.** Replaces `depth * ray / length(ray)`, removing three
+  `sqrt` and three `div` instructions per pixel in `CS_Accum`, `PS_Accum`, and `PS_Restore`'s normals
+  probe.
 
 ## 3. `texAutoAccumA` narrowed to `RG16F` under compute
 

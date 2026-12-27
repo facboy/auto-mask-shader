@@ -20,10 +20,10 @@ alone:
 
 | variant | entry point | slots | samples |
 | --- | --- | ---: | ---: |
-| `diagnostics` | `PS_Restore` | 120 (8 without) | 12 (2 without) |
-| `diagnostics-compute` | `PS_Restore` | 206 (8 without) | 14 (2 without) |
-| `diagnostics-depth` | `PS_Restore` | 167 (8 without) | 15 (2 without) |
-| `diagnostics-compute-depth` | `PS_Restore` | 251 (8 without) | 17 (2 without) |
+| `diagnostics` | `PS_Restore` | 116 (6 without) | 12 (2 without) |
+| `diagnostics-compute` | `PS_Restore` | 204 (6 without) | 14 (2 without) |
+| `diagnostics-depth` | `PS_Restore` | 193 (6 without) | 15 (2 without) |
+| `diagnostics-compute-depth` | `PS_Restore` | 278 (6 without) | 17 (2 without) |
 
 Two facts, both read from the report and the `.asm`:
 
@@ -238,12 +238,13 @@ while it is off. A marked pixel is one not itself claimed, with a claimed cross 
 to it exceeds `AutoMaskEdge`. Yellow, not orange: the crossing is usually wanted over a warmly lit scene,
 where gold in the picture and orange in the view are one colour on screen.
 
-It reads `texAutoAccumB` and the frame at the pixel and at its four cross neighbours out to the grow
+It reads `texAutoAccumB` and `AutoHistory` at the pixel and at its four cross neighbours out to the grow
 radius, and it draws through the same `lerp(color, mark, tint * 0.7)` the other views use, unreachable
-with `UIDebugMotion` on. **Its taps follow the grow radius**, the bound the crossing itself runs under, so
-the view and the crossing agree at every radius: a hardcoded one-pixel cross was the first form and it
-under-drew the crossing at 2 and 3, which is the bug to look for if the view ever goes quiet at a raised
-`AutoMaskDilate`.
+with `UIDebugMotion` on. Already-claimed pixels (`verdict >= 0.5`) skip the loop, the outer loop exits as
+soon as `crossed` turns true, and `AutoHistory` is fetched only where `AutoAccumB` holds a claim. **Its
+taps follow the grow radius**, the bound the crossing itself runs under, so the view and the crossing agree
+at every radius: a hardcoded one-pixel cross was the first form and it under-drew the crossing at 2 and 3,
+which is the bug to look for if the view ever goes quiet at a raised `AutoMaskDilate`.
 
 **It is an upper reading of the population, and it is diagonally blind.** The view tests a pixel's four
 cross neighbours; the crossing is the closing's own separable walk, which carries growth diagonally and

@@ -19,16 +19,14 @@ defaults, the samples a pixel actually costs:
 | pass | samples/px, gate off | gate on |
 | --- | --- | --- |
 | `PS_DilateH` | 6 | 6 |
-| `PS_DilateV` | 5 | 9 |
-| closing, both passes | **11** | 15 |
+| `PS_DilateV` | 4 | 8 |
+| closing, both passes | **10** | 14 |
 
-`PS_DilateV`'s fifth tap is the held edge's back-edge, which §16 rides on that pass whatever the checkbox
-says.
-
-§16's held-edge test is a checkbox rather than a gate and ships off, so it is not in that table: with it
-ticked `PS_DilateH` takes the history's centre luma, four neighbour lumas from each of the two frames, and
-the counter's fetch — ten samples beside the six above, so the pass pays sixteen and the closing
-twenty-one. `PS_DilateV` takes no extra tap: it already reads the counter it copies.
+`AutoMaskEdgeHold` is a structural switch defaulting to `0`, so the default closing carries no edge
+counter target or back-edge copy. With `AutoMaskEdgeHold=1`, `PS_DilateV` adds one counter copy tap
+(to 5 with the gate off, 9 with it on). In `PS_DilateH`, the two horizontal edge-hold `BackBuffer`
+taps reuse the closing loop's `i = ±1` lumas whenever `AutoMaskDilate >= 1`, leaving only the two
+vertical `BackBuffer` taps, the centre and four neighbour `AutoHistory` taps, and the counter fetch.
 
 The closing is the heaviest part of the full-resolution chain at every shipped setting, against the
 accumulator's 8 static samples, four of them `AutoMaskNeighbour`'s admission taps behind a branch that
@@ -58,6 +56,11 @@ identical output. It costs a handful of static instructions — the `max`, the `
 reads the bound — for 3 taps at the defaults against 7. The explicit `AUTOMASK_DILATE_MAX` term is not
 redundant: both sliders cap at 3, so it never tightens the bound, and it is what keeps the loop tied to
 the constant rather than to the sliders alone.
+
+`reach` is now gated on `AutoMaskIsolated` (`0.0` when the gate is off), so raising `AutoMaskIsolation`
+and then turning the gate off no longer runs unused loop iterations in either pass. In `PS_DilateH`,
+`span` floors at `1.0` when `AutoMaskEstablished` is on so `rowNear` still captures `i = ±1` at grow
+radius 0.
 
 ## 3. The store's second render target
 
@@ -373,51 +376,36 @@ tried and measures **dearer** than the work it drops (`PS_DilateH` 161 → 167 s
 tap), so it stays unconditional — the §14 shape arrived at the opposite conclusion, where the branch is the
 dearer side.
 
-## 16. The held-edge test and its counter, behind a checkbox
+## 16. The held-edge test and its counter (`AutoMaskEdgeHold`)
 
-`AutoMaskEdgeHold` adds one block to `PS_DilateH`: this pixel's luma, its previous frame's luma from the
-history, four neighbour lumas from each frame for `AutoMaskEdgesHeld`'s eight comparisons, one fetch of the
-counter, and one store. It is a live checkbox with live bounds and a live rise/fall pair, so the block is
-compiled into every variant and its cost is a runtime question.
+`AutoMaskEdgeHold` is a structural switch defaulting to `0` that guards its block in `PS_DilateH`, the
+back-edge copy in `PS_DilateV`, its uniforms, and its `texAutoEdgeA`/`texAutoEdgeB` ping-pong. When on,
+`PS_DilateH` adds the previous frame's centre luma, four neighbour lumas from `AutoHistory`, two vertical
+neighbour lumas from `BackBuffer`, one counter fetch, and one counter store; the two horizontal
+`BackBuffer` lumas reuse the closing loop's `i = ±1` reads whenever `AutoMaskDilate >= 1`, falling back
+to direct fetches only inside `[branch] if (r < 1.0)`.
 
-`check --opcodes`, static slots per entry point, before and after:
+`check --opcodes`, static slots per entry point with `AutoMaskEdgeHold` off vs on:
 
-| entry point | variant | before | after |
+| entry point | variant | off | on |
 | --- | --- | ---: | ---: |
-| `PS_DilateH` | default | 163 | **266** |
-| `PS_DilateH` | compute | 167 | **269** |
-| `PS_DilateH` | depth | 163 | **264** |
-| `PS_DilateV` | default | 77 | **79** |
-| `PS_DilateV` | depth | 81 | **83** |
+| `PS_DilateH` | pixel | 169 | **274** |
+| `PS_DilateH` | compute | 173 | **281** |
+| `PS_DilateH` | compute + depth | 173 | **279** |
+| `PS_DilateV` | pixel | 78 | **80** |
+| `PS_DilateV` | depth | 86 | **88** |
 
-The closing is now the heaviest pass on **both** paths: 266 against `CS_Accum`'s 197 on the compute path,
-where `docs/performance_compute.md` §1 previously gave that title to the accumulator. The 103 slots are the
-eight luma samples, the four `AutoMaskEdgeHeld` bodies inlined four times by `AutoMaskEdgesHeld`'s `max`
-nest, and the counter's fetch, arithmetic and store. Almost all of it is **static** rather than executed:
-with the box clear the branch is not entered, so an off build pays the code size and none of the samples.
-
-**The branch is on uniform state alone, which is the design constraint rather than a tidy-up.** The setting
-and the premise are both frame-wide, so the guard is a branch on a constant buffer value and a build with
-the checkbox off skips all eight taps and the counter fetch. Adding `mask < 0.5` to the same condition was
-rejected on the same grounds §14 measured: the extra predicate buys nothing when the term is off and costs a
-test per pixel when it is on. The test also cannot move to `PS_DilateV`: that pass writes `texAutoHistory`,
-so reading it there is a read-write hazard. The counter itself must ping-pong for the same reason the drift
-pair does, which is why it rides as an extra render target on both closing passes rather than as a store in
-one.
+The test cannot move to `PS_DilateV`: that pass writes `texAutoHistory`, so reading it there is a
+read-write hazard. The counter itself must ping-pong for the same reason the drift pair does, which is
+why it rides as an extra render target on both closing passes rather than as a store in one.
 
 **Why it is worth the taps.** It is the only term that protects thin interface over live world, where no
 pixel of the element is ever stable and so no other rule in the shader can act: growth stops at the luma
-bound, the crossing needs a claim beside the stroke, and the gate needs a claim to count. Eight samples, one
-fetch and one full-resolution `R16F` pair, behind a checkbox that ships off, is the price of that case
-existing at all.
+bound, the crossing needs a claim beside the stroke, and the gate needs a claim to count.
 
-**The pair is allocated whether or not the box is ticked**, which is 2 bytes a pixel each — 7.4 MB apiece at
-2560×1440, 14.7 MB for the two. That is the standing cost of the live-checkbox choice, and it is the one
-place this term breaks the "a feature with a target of its own gets a definition" rule. It is deliberate: the
-counter has no channel to live in on either path, and a definition would double the compile check's variant
-count for a term that ships off. The alternative — folding the counter into the accumulator — does not work,
-because `PS_DilateH` writes the accumulator's whole `float4` back through `carry` every frame, so none of its
-four channels is free.
+**The pair is allocated only when `AutoMaskEdgeHold=1`** (2 bytes a pixel each — 7.4 MB apiece at
+2560×1440, 14.7 MB for the two). Default builds (`AutoMaskEdgeHold=0`) pay neither the VRAM nor the
+closing's counter traffic.
 
 ## 17. Openings left
 
@@ -462,36 +450,39 @@ full-resolution pass rather than an instruction, which `docs/performance-opening
 ## 18. The frame's bytes
 
 `check --opcodes` counts instructions; the cost sits in the bytes moved. At 2560×1440 a full-resolution
-target is 14.75 MB at `RGBA8`, 29.49 MB at `RGBA16F` and 7.37 MB at `R16F`. Each fetch below is one per
-pixel of the frame, at the shipped defaults with every checkbox clear:
+target is 14.75 MB at `RGBA8`, 29.49 MB at `RGBA16F`, 14.75 MB at `R32F`/`RG16F`, and 7.37 MB at `R16F`.
+On the pixel fallback (`AutoMaskCompute=0`, `AutoMaskDepthMotion=0`, `AutoMaskEdgeHold=0`), each fetch
+below is one per pixel of the frame with every checkbox clear:
 
 | pass | fetches | writes | MB a frame |
 | --- | --- | --- | ---: |
 | `PS_Accum` | `BackBuffer`, `AutoHistory`, `AutoAccumA` | `AccumB` 29.49 | 88.5 |
 | `PS_Motion`, `PS_MotionAvg` | 1,280 scattered texels | 1 KB | — |
-| `PS_DilateH` | `AutoAccumB` ×3, `BackBuffer` ×3 | `Dilate` 14.75, `AccumA` 29.49, `EdgeB` 7.37 | 184.3 |
-| `PS_DilateV` | `AutoDilate` ×3, `BackBuffer`, `EdgeB` | `History` 14.75, `EdgeA` 7.37 | 88.5 |
+| `PS_DilateH` | `AutoAccumB` ×3, `BackBuffer` ×3 | `Dilate` 14.75, `AccumA` 29.49 | 177.0 |
+| `PS_DilateV` | `AutoDilate` ×3, `BackBuffer` | `History` 14.75 | 73.7 |
 | `PS_AntiBloom` | `BackBuffer`, `AutoHistory` | back buffer | 44.3 |
 | `PS_Restore` | `BackBuffer`, `AutoHistory` | back buffer | 44.3 |
 
-**~450 MB a frame, ~27 GB/s at 60 fps.** That is a ceiling rather than a DRAM figure: the closing's `±1`
-taps and the held edge's 3×3 window read cache lines the centre fetch already pulled, so what reaches
-memory sits between it and the ≥300 MB floor `docs/performance-openings.md` §1 carries.
+**~428 MB a frame, ~25.7 GB/s at 60 fps** on the pixel fallback. That is a ceiling rather than a DRAM
+figure: the closing's `±1` taps read cache lines the centre fetch already pulled, so what reaches memory
+sits between it and the ≥300 MB floor `docs/performance-openings.md` §1 carries.
 
-Two facts the slot counts cannot show. **The closing is 273 of the 450** — 61% of the frame's traffic in
-its two passes, against the accumulator's 88.5. And **the accumulator's ping-pong alone is 59 MB of its
-88.5**: `AccumA` is read and `AccumB` written once a frame each, 16 of its 24 bytes a pixel, which is the
-floor any accumulator on this design pays.
+Two facts the slot counts cannot show. **The closing is 251 of the 428** — 59% of the pixel fallback's
+traffic in its two passes, against the accumulator's 88.5. And **the accumulator's ping-pong alone is
+59 MB of its 88.5**: `AccumA` is read and `AccumB` written once a frame each, 16 of its 24 bytes a pixel,
+which is the floor any accumulator on this design pays.
 
-VRAM at the defaults is **103 MB** across six full-resolution targets (`AccumA` 29.49, `AccumB` 29.49,
-`History` 14.75, `Dilate` 14.75, `EdgeA` and `EdgeB` 7.37 each). `AutoMaskCompute=1` narrows `AccumA` to
-`RG16F` (−14.75) and adds the drift pair (+58.98), for 147 MB; `AutoMaskDepthMotion=1` adds a
-full-resolution `R32F`, for 162 MB with both on. No target in the first figure is droppable — §2–§10 took
-the ones that were.
+VRAM at the pixel fallback is **88.5 MB** across four full-resolution targets (`AccumA` 29.49, `AccumB`
+29.49, `History` 14.75, `Dilate` 14.75). `AutoMaskCompute=1` narrows `AccumA` to `RG16F` (−14.75) and adds
+the drift pair (+58.98), for 132.7 MB; `AutoMaskDepthMotion=1` adds a full-resolution `R32F` (+14.75), for
+**147.5 MB** on the shipped compute+depth build; `AutoMaskEdgeHold=1` adds `EdgeA`/`EdgeB` (+14.75), for
+162.2 MB with all three on. No target in the pixel fallback figure is droppable — §2–§10 took the ones
+that were.
 
-The one cost the table cannot carry is what a *ticked* box adds. §16's held edge puts ten more fetches
-in `PS_DilateH`, four of the frame and six of a target, so a frame with it on moves ~140 MB more through
-the pass that is already the heaviest.
+When `AutoMaskEdgeHold=1` is compiled in, `PS_DilateH` adds two vertical `BackBuffer` fetches (reusing
+the loop's horizontal lumas at `AutoMaskDilate >= 1`), five `AutoHistory` fetches, one `AutoEdgeA` read,
+and one `AutoEdgeB` write, plus `PS_DilateV`'s `AutoEdgeB` read and `AutoEdgeA` write (~133 MB more a
+frame).
 
 ## 19. The level count the history already holds
 

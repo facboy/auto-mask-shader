@@ -17,18 +17,21 @@ redundancy §2 follows to its conclusion).
 
 ## 1. Where the frame's cost sits now
 
-Seven passes and six full-resolution targets at the shipped defaults, five of the passes full-resolution —
-the two reduce passes are the sub-resolution pair. At the check's 2560×1440:
+Seven passes and four full-resolution targets on the pixel fallback (`AutoMaskCompute=0`,
+`AutoMaskDepthMotion=0`, `AutoMaskEdgeHold=0`), five of the passes full-resolution — the two reduce passes
+are the sub-resolution pair. At the check's 2560×1440:
 
 | target | format | bytes |
 | --- | --- | --- |
 | `texAutoAccumA`, `texAutoAccumB` | `RGBA16F` | 29.5 MB each |
 | `texAutoHistory`, `texAutoDilate` | `RGBA8` | 14.7 MB each |
-| `texAutoEdgeA`, `texAutoEdgeB` | `R16F` | 7.4 MB each |
 
-103 MB allocated, and every full-resolution pass is at least one read and one write of a target that size,
-so the defaults move on the order of 300–450 MB a frame (`docs/performance.md` §18 is the per-pass ledger).
-§2 and §3 took two targets and four full-resolution target touches; the openings below are smaller again.
+88.5 MB allocated on the pixel fallback (147.5 MB on the shipped compute+depth build), and every
+full-resolution pass is at least one read and one write of a target that size, so the pixel fallback moves
+on the order of 300–428 MB a frame (`docs/performance.md` §18 is the per-pass ledger). `AutoMaskEdgeHold`
+is a structural switch defaulting to `0`, so its `texAutoEdgeA`/`texAutoEdgeB` pair (7.4 MB each) is no
+longer allocated by default. §2 and §3 took two targets and four full-resolution target touches; the
+openings below are smaller again.
 
 The pair here is the **pixel default's** `RGBA16F`. Under compute `texAutoAccumA` is `RG16F`
 (`docs/performance_compute.md` §3), half those bytes for that target; `texAutoAccumB` stays `RGBA16F`
