@@ -56,6 +56,16 @@ the same constant on both sides of the comparison, so the difference is zero and
 the pixel path rather than needing a separate fallback. What it does not fix: a panel over an
 already-stopped world, where the depth is stopped too and there is no drawing to point at.
 
+Temporal upscalers (DLSS, FSR, XeSS, TAAU) jitter the camera projection by up to half an internal pixel
+each frame, so a stationary sloped surface or silhouette changes depth at the same display pixel from
+frame to frame. `AutoMaskDepthUpscale` selects the internal render scale (**Auto**, index `0`, reads
+`_MARTYSMODS_TAAU_SCALE` when defined in global preprocessor definitions and falls back to `1.0`): when
+below native, the depth check compares `depthNow` against the `[min, max]` of `AutoDepth`'s 3×3
+neighbourhood spaced by `max(floor(1 / scale), 1)` display pixels so 2D Halton jitter stays inside last frame's
+range, and surface-normal reconstruction steps by `1 / scale` display pixels so adjacent taps land on
+distinct internal texels. `AutoDepth` is point-filtered so those taps read stored depths instead of
+interpolating across silhouettes.
+
 **`AutoMaskDepthOnly` is the other question asked of the same cue:** whether the premise should read
 *viewpoint* change rather than *picture* change. The two controls split the three states — the switch off
 is the picture alone, the switch on with this off is depth added to the picture, and the switch on with

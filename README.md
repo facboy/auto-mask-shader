@@ -68,6 +68,7 @@ The depth settings below need the **depth check** switch, explained further down
 | **Depth step counted as a change (metres)** | How far a surface must move toward or away from you in one frame to count as the world being redrawn, as a real distance in metres. Raise it if depth noise keeps the world reading as drawn over a stopped scene, lower it if walking fails to register. |
 | **Depth only, not added to the picture** | On, the world-drawn reading comes from the depth buffer alone, so textures that animate no longer count as the world moving; off, it is depth added to the picture's own. It helps in the rare views where the picture is busy but the viewpoint is not, and it has a cost: an element arriving while the camera is still may not be added until the view moves, and with no depth buffer bound the world never reads as drawn — so give it a preset of its own rather than leaving it on. |
 | **Camera field of view (degrees)** | The camera's vertical field of view, used to work out which way each surface faces so a floor or ceiling can be left out of the depth reading. A wrong value tilts that reading rather than changing which surfaces are left out. |
+| **Depth upscaler preset** | Matches your temporal upscaler's render scale (DLSS, FSR, XeSS, TAAU) so sub-pixel camera jitter stops making depth shimmer. **Auto** (default) reads `_MARTYSMODS_TAAU_SCALE` if set in Global Preprocessor Definitions and falls back to Native (`1.0`). |
 
 ### AutoMask
 

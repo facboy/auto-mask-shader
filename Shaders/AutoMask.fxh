@@ -24,13 +24,28 @@ int AutoMaskClipped(float3 now, float3 before)
 }
 
 #if AutoMaskDepthMotion == 1
-//The premise's other witness: whether the surface behind the pixel moved toward or away from the view.
-//Linearized depth is a distance divided by the far plane, so multiplying the change by that plane gives
-//metres -- the same at any range, where a share of the distance vanishes behind the far field's
-//quantisation. Footed at half.
-float AutoMaskDepthMoved(float now, float before, float metres)
+//Render scale for AutoMaskDepthUpscale; index 0 (Auto) reads _MARTYSMODS_TAAU_SCALE when defined.
+float AutoMaskDepthScale()
 {
-	float moved = abs(now - before) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE;
+	if (AutoMaskDepthUpscale == 1) return 1.0;
+	if (AutoMaskDepthUpscale == 2) return 0.77;
+	if (AutoMaskDepthUpscale == 3) return 0.66666666;
+	if (AutoMaskDepthUpscale == 4) return 0.58;
+	if (AutoMaskDepthUpscale == 5) return 0.50;
+	if (AutoMaskDepthUpscale == 6) return 0.33333333;
+	#ifdef _MARTYSMODS_TAAU_SCALE
+		float scale = float(_MARTYSMODS_TAAU_SCALE);
+		return (scale > 0.0 && scale < 0.999) ? scale : 1.0;
+	#else
+		return 1.0;
+	#endif
+}
+
+//The premise's other witness: whether the surface behind the pixel moved past last frame's local
+//depth range [beforeMin, beforeMax]. Linearized depth times the far plane gives metres, footed at half.
+float AutoMaskDepthMoved(float now, float beforeMin, float beforeMax, float metres)
+{
+	float moved = max(max(beforeMin - now, now - beforeMax), 0.0) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE;
 	return smoothstep(metres * 0.5, metres, moved);
 }
 
