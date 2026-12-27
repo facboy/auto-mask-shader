@@ -567,15 +567,17 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 		bool upright = false;
 		#if AutoMaskDepthMotion == 1
-			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there: the
-			//orientation is read from the neighbours, the same reconstruction the probe draws.
-			float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-			float2 depthDx = float2(BUFFER_RCP_WIDTH, 0.0);
-			float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT);
-			float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
-			float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
-			float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
-			upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
+			//interior depth so unbound 0/1 buffers and skybox stay in the picture motion tally.
+			if (depthNow > 1e-5 && depthNow < 0.999){
+				float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
+				float2 depthDx = float2(BUFFER_RCP_WIDTH, 0.0);
+				float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT);
+				float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
+				float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
+				float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
+				upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+			}
 		#endif
 		float stable = (maxDiff < deadband && maxDrift < deadband && clipped == 0.0) ? 1.0 : 0.0;
 
@@ -803,15 +805,17 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 	bool upright = false;
 	#if AutoMaskDepthMotion == 1
-		//A floor or ceiling faces up, so a walk across it changes no pixel's depth there: the depth is
-		//read from the neighbours, the reconstruction the probe draws.
-		float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-		float2 depthDx = float2(BUFFER_RCP_WIDTH, 0.0);
-		float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT);
-		float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
-		float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
-		float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
-		upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+		//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
+		//interior depth so unbound 0/1 buffers and skybox stay in the picture motion tally.
+		if (depthNow > 1e-5 && depthNow < 0.999){
+			float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
+			float2 depthDx = float2(BUFFER_RCP_WIDTH, 0.0);
+			float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT);
+			float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
+			float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
+			float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
+			upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+		}
 	#endif
 
 	float gain = AutoMaskRate(AutoMaskRise);
@@ -842,9 +846,8 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	conf = state.x;
 	held = state.y;
 
-	//.a carries whether the verdict could speak at all, which the two reduce passes below read: the
-	//share is taken over the pixels that flag, so a black or clipped region cannot dilute it.
-	return float4(clamp(conf, -cost * AutoMaskMoveMemory, 1.0), held, motion,
+	//.a carries whether the verdict could speak; .b drops upright pixels so PS_Motion matches CS_Accum.
+	return float4(clamp(conf, -cost * AutoMaskMoveMemory, 1.0), held, upright ? 0.0 : motion,
 		(clipped == 0.0 && !upright) ? 1.0 : 0.0);
 }
 
@@ -1400,7 +1403,7 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 				float3 px = AutoMaskCamPos((texcoord + dx) * 2.0 - 1.0, halfAngle, ReShade::GetLinearizedDepth(texcoord + dx));
 				float3 py = AutoMaskCamPos((texcoord + dy) * 2.0 - 1.0, halfAngle, ReShade::GetLinearizedDepth(texcoord + dy));
 				//The normal's sign depends on the winding, so only its magnitude means anything here.
-				color = saturate(abs(normalize(cross(px - p, py - p)).y)).xxx;
+				color = saturate(AutoMaskDepthNormal(p, px, py).y).xxx;
 			}
 		#endif
 

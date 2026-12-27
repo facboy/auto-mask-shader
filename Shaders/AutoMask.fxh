@@ -43,13 +43,30 @@ float3 AutoMaskCamPos(float2 offset, float2 halfAngle, float depth)
 	return depth * ray / length(ray);
 }
 
+//Absolute unit normal from three camera-space taps; normalizes the tangents before crossing so the
+//cross-product length stays O(1) at any depth and resolution.
+float3 AutoMaskDepthNormal(float3 p, float3 px, float3 py)
+{
+	float3 a = px - p;
+	float3 b = py - p;
+	float la = dot(a, a);
+	float lb = dot(b, b);
+	if (la <= 1e-20 || lb <= 1e-20)
+		return 0.0.xxx;
+	float3 cr = cross(a * rsqrt(la), b * rsqrt(lb));
+	float lenSq = dot(cr, cr);
+	return lenSq > 1e-12 ? abs(cr * rsqrt(lenSq)) : 0.0.xxx;
+}
+
 //Whether the surface here can never show a depth change to a walking camera, so its stillness is not
 //evidence the world stopped and it is left out of the depth share. A normal across the walk covers the
 //floor, ceiling and a wall walked alongside; the wall ahead points down the walk and stays in. A
 //vertical normal holds that even when the camera is pitched.
 bool AutoMaskDepthInvariant(float3 p, float3 px, float3 py)
 {
-	float3 n = abs(normalize(cross(px - p, py - p)));
+	float3 n = AutoMaskDepthNormal(p, px, py);
+	if (dot(n, n) < 0.5)
+		return false;
 	return n.z < AUTOMASK_DEPTH_ALIGNED || n.y > AUTOMASK_DEPTH_UPRIGHT;
 }
 #endif
