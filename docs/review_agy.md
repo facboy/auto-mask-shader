@@ -34,10 +34,10 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 ### High / Correctness
 
 - **`UIDebugContour` samples post-anti-bloom `ReShade::BackBuffer` (`AutoMask.fx:1358-1379`).** `PS_Restore` reads `live` and `ReShade::BackBuffer` at neighbour taps after `PS_AntiBloom` blacks every claimed pixel to `(0, 0, 0)` and downstream effects run. The luma-step test compares against black instead of the untouched HUD colour; sample `AutoHistory` instead. Secondary discrepancies: `step(AutoMaskEdge, stepLuma)` tests `>=` while `AutoMaskEdgeKeep` tests `<=` (so crossing adds `>`), and the loop checks only a 4-way cross on `AutoAccumB.r` rather than the separable closing's `claimed` flag.
-- **`PS_DilateH` double-counts the centre pixel in `nearby` (`AutoMask.fx:960, 1059`).** `nearby` initializes to `step(0.5, centre.r)` and later executes `nearby += step(0.5, edge)`. Any pixel claimed by both the accumulator and `AutoMaskEdgeHold` contributes `2` to `texAutoDilate.g`, inflating `rowCount` and neighbours' `nearby` box counts in `PS_DilateV`.
+- **[Fixed] `PS_DilateH` double-counts the centre pixel in `nearby` (`AutoMask.fx:960, 1059`).** `nearby` initializes to `step(0.5, centre.r)` and later executes `nearby += step(0.5, edge)`. Any pixel claimed by both the accumulator and `AutoMaskEdgeHold` contributes `2` to `texAutoDilate.g`, inflating `rowCount` and neighbours' `nearby` box counts in `PS_DilateV`. Resolved: `nearby` starts at `0.0` and adds `max(step(0.5, centre.r), step(0.5, edge))` once.
 - **`upright` exclusion diverges between `CS_Accum` and `PS_Accum`/`PS_Motion` (`AutoMask.fx:601-608, 845, 859-862`).** `CS_Accum` drops `upright` pixels from both `groupChanged` and `groupActive`. `PS_Accum` zeros `.a` (`eligible`) for `upright` pixels but leaves `motion` in `.b`; `PS_Motion` then computes `eligible += max(accum.a, changed)`, so changed `upright` pixels are still counted in both `sum` and `eligible` on the pixel path.
 - **`AutoMaskDepthInvariant` edge cases (`AutoMask.fxh:47-52`, `AutoMask.fx:552-561, 804-813`).** `normalize(cross(px - p, py - p))` divides by zero (`NaN`) when depth is `0.0` (unbound) or at clamped right/bottom screen edges (`px == p` or `py == p`). When depth is constant `1.0` (unbound) and `AutoMaskDepthFOV` is wide (90–120°), `n.z < AUTOMASK_DEPTH_ALIGNED` marks outer-screen pixels `upright = true`, dropping them from the picture motion tally even when `AutoMaskDepthOnly == false` (contradicting the comment at `AutoMask.fx:31-34`).
-- **`AutoMask` UI category split by `Held edges` (`AutoMask.fx:163-286`).** `AutoMaskDilate`, `AutoMaskEdge`, and `AutoMaskContour` use `ui_category = "AutoMask"`, followed by the five `Held edges` uniforms, followed by `AutoMaskDrift`, `AutoMaskNeighbour`, and `AutoMaskEps` using `ui_category = "AutoMask"` again. Because ReShade treats a category as a contiguous run, this renders two separate `AutoMask` headings. Move `Held edges` beside the other gated categories (`RGB step detection`, `Isolated pixels`, `Retention`).
+- **[Fixed] `AutoMask` UI category split by `Held edges` (`AutoMask.fx:163-286`).** `AutoMaskDilate`, `AutoMaskEdge`, and `AutoMaskContour` use `ui_category = "AutoMask"`, followed by the five `Held edges` uniforms, followed by `AutoMaskDrift`, `AutoMaskNeighbour`, and `AutoMaskEps` using `ui_category = "AutoMask"` again. Because ReShade treats a category as a contiguous run, this renders two separate `AutoMask` headings. Resolved: `Held edges` sits after `Retention`, leaving `AutoMask` one contiguous run.
 
 ### Medium / Architecture, Diagnostics & Performance
 
@@ -56,17 +56,17 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 
 ### `tools/fxc_endpoint.py`
 
-- **Negative `Content-Length` bypasses `MAX_BODY` (`fxc_endpoint.py:282-291`).** `int(length)` accepts negative values, passing `size > MAX_BODY` and calling `self.rfile.read(size)` (read to EOF / hang on keep-alive). Reject `size < 0` with `400`.
-- **`guard_includes` Windows path and `<...>` gaps (`fxc_endpoint.py:70, 74, 183-197`).** Root-relative Windows paths (`\Windows\...`) and drive-relative paths (`C:foo.h`) bypass `DRIVE_ABSOLUTE` and `target.startswith("/")`; angle-bracket `#include <...>` is not matched by `INCLUDE`. Normalize slashes before checking leading `/` (or reject any path separator or `:` since uploads are flat filenames) and match `<...>` includes.
-- **HTTP/1.1 keep-alive desync on early errors (`fxc_endpoint.py:264, 279-291`).** Returning `401`, `404`, or `413` on `POST` without draining the request body or setting `Connection: close` (`self.close_connection = True`) corrupts pipelined or reused connections.
-- **Temp directory cleanup (`fxc_endpoint.py:328-331`).** `glob("*")` + `unlink()` + `rmdir()` fails if a subdirectory is ever created; `tempfile.TemporaryDirectory` or `shutil.rmtree` avoids that failure.
+- **[Fixed in `8d009e8`] Negative `Content-Length` bypasses `MAX_BODY` (`fxc_endpoint.py:282-291`).** `int(length)` accepted negative values, passing `size > MAX_BODY` and calling `self.rfile.read(size)`. Resolved: reject `size < 0` with `400`.
+- **[Fixed in `8d009e8`] `guard_includes` Windows path and `<...>` gaps (`fxc_endpoint.py:70, 74, 183-197`).** Root-relative Windows paths (`\Windows\...`), drive-relative paths (`C:foo.h`), and angle-bracket `#include <...>` bypassed the check. Resolved: match quoted and angle-bracket includes, normalize slashes, and reject `:`, leading `/`, or `..`.
+- **[Fixed in `8d009e8`] HTTP/1.1 keep-alive desync on early errors (`fxc_endpoint.py:264, 279-291`).** Returning `401`, `404`, or `413` on `POST` without draining the request body or closing the connection risked desync. Resolved: set `close_connection = True` and send `Connection: close` for `status >= 400`.
+- **[Fixed in `8d009e8`] Temp directory cleanup (`fxc_endpoint.py:328-331`).** `glob("*")` + `unlink()` + `rmdir()` failed if a subdirectory existed. Resolved: `tempfile.TemporaryDirectory`.
 
 ### `tools/verify_shaders.py`
 
-- **`without_comments` leaves strings and `/* ... */` comments intact (`verify_shaders.py:1061, 1179-1215, 1244, 1378`).** `MISSPELLED_STORAGE`, `MISSPELLED_STORAGE_ACCESS`, `NOT_IN_RESHADE_CALL`, `guard_storage_index`, `technique_bindings`, and `include_names` call `without_comments` rather than `drop_comments_and_strings`. A tooltip string containing `clip(` or `noise(` or a `/* ... */` comment can trip these guards.
-- **`d3dcompiler_path` WSL gap (`verify_shaders.py:601-608`).** Falls back to `C:\Windows` even on WSL (`sys.platform != "win32"`), unlike `KITS` which checks `/mnt/c/...`.
-- **`source_prose_lines` skips trailing inline `//` comments (`verify_shaders.py:962-964`).** `line.strip().startswith("//")` ignores comments after code on the same line (and `/* ... */` comments).
-- **Minor hardening.** `cmd_init` (`verify_shaders.py:1034`) calls `urllib.request.urlopen(url)` with no timeout. `PIXEL_ENTRY_POINT` (`verify_shaders.py:216`) omits scalar `float` return type and `SV_Target0` (caught loudly by technique-binding cross-check if ever used). `call_arguments` (`verify_shaders.py:1264-1281`) does not fail loudly on unbalanced parentheses.
+- **[Fixed in `8d009e8`] `without_comments` leaves strings and `/* ... */` comments intact (`verify_shaders.py:1061, 1179-1215, 1244, 1378`).** `MISSPELLED_STORAGE`, `MISSPELLED_STORAGE_ACCESS`, `NOT_IN_RESHADE_CALL`, `guard_storage_index`, `technique_bindings`, and `include_names` called `without_comments` rather than `drop_comments_and_strings`. Resolved: `without_comments` strips `/* ... */`, and code guards call `drop_comments_and_strings`.
+- **[Fixed in `8d009e8`] `d3dcompiler_path` WSL gap (`verify_shaders.py:601-608`).** Only checked `C:\Windows`. Resolved: check `/mnt/c/Windows` as well.
+- **[Fixed in `8d009e8`] `source_prose_lines` skips trailing inline `//` comments (`verify_shaders.py:962-964`).** `line.strip().startswith("//")` ignored comments after code. Resolved: blank string literals and slice from `//`.
+- **[Fixed in `8d009e8`] Minor hardening.** Added `timeout=60` in `cmd_init`, extended `PIXEL_ENTRY_POINT` for scalar `float` and `SV_Target[0-7]`, and fail loudly on unbalanced parentheses in `call_arguments`.
 
 ### Well-Engineered Aspects
 
@@ -77,12 +77,12 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 ## 4. Prioritized Action Items
 
 1. Fix `UIDebugContour` (`AutoMask.fx:1358-1379`) to sample `AutoHistory` and match the closing's boundary inequality and claim semantics.
-2. Fix `PS_DilateH` (`AutoMask.fx:960, 1059`) so a pixel claimed by both accumulator and `AutoMaskEdgeHold` is counted once in `nearby`.
+2. [Fixed] Fix `PS_DilateH` (`AutoMask.fx:960, 1059`) so a pixel claimed by both accumulator and `AutoMaskEdgeHold` is counted once in `nearby`.
 3. Align `upright` exclusion between `PS_Accum`/`PS_Motion` and `CS_Accum` (`AutoMask.fx:601-608, 845, 859-862`).
 4. Guard `AutoMaskDepthInvariant` (`AutoMask.fxh:47-52`) against zero-length normals and unbound constant depth.
-5. Move the `Held edges` uniforms (`AutoMask.fx:185-237`) out of the middle of the `AutoMask` category so `AutoMask` renders as one contiguous heading.
-6. Reject negative `Content-Length`, close connections on early `POST` errors, and tighten `guard_includes` in `tools/fxc_endpoint.py`.
+5. [Fixed] Move the `Held edges` uniforms (`AutoMask.fx:185-237`) out of the middle of the `AutoMask` category so `AutoMask` renders as one contiguous heading.
+6. [Fixed in `8d009e8`] Reject negative `Content-Length`, close connections on early `POST` errors, and tighten `guard_includes` in `tools/fxc_endpoint.py`.
 7. Gate `texAutoEdgeA`/`texAutoEdgeB` behind a `#if` switch (or remove the targets) per `AGENTS.md`.
 8. Fix `UIDebugProvenance` held-edge labelling, remove the redundant nested `#if AutoMaskDiagnostics == 1` (and align the step-readout guard with `AGENTS.md`).
-9. Switch `tools/verify_shaders.py` guards from `without_comments` to `drop_comments_and_strings`, add WSL fallback in `d3dcompiler_path`, and add a timeout in `cmd_init`.
-10. Clean up minor items: drop dead `(1.0 - stable)` in `AutoMaskDecay`, add `[branch]` on `AutoMaskEdgeHold`/`AutoMaskNeighbour`, align `AutoMaskDensity` doc vs widget, sample `(0.5, 0.5)` for `AutoStep`/`AutoLevel`, and use `TemporaryDirectory`/`shutil.rmtree` in `fxc_endpoint.py`.
+9. [Fixed in `8d009e8`] Switch `tools/verify_shaders.py` guards from `without_comments` to `drop_comments_and_strings`, add WSL fallback in `d3dcompiler_path`, and add a timeout in `cmd_init`.
+10. Clean up minor items: drop dead `(1.0 - stable)` in `AutoMaskDecay`, add `[branch]` on `AutoMaskEdgeHold`/`AutoMaskNeighbour`, align `AutoMaskDensity` doc vs widget, sample `(0.5, 0.5)` for `AutoStep`/`AutoLevel`, and use `TemporaryDirectory` in `fxc_endpoint.py` (done in `8d009e8`).

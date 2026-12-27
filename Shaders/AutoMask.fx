@@ -182,67 +182,6 @@ uniform bool AutoMaskContour <
 	ui_category = "AutoMask";
 > = false;
 
-//Certifies a pixel as interface by the edge it sits on, not by a claim beside it: a contour whose luma
-//step stood at this same pixel last frame too. A stroke's edge holds while the world behind its rim
-//flickers; a world edge under a moving view lands elsewhere. Read only while the world is drawn.
-uniform bool AutoMaskEdgeHold <
-	__UNIFORM_SLIDER_BOOL1
-	ui_label = "Protect an edge that holds still";
-	ui_tooltip = "On, a pixel on a strong edge is protected while that same edge stood at the same pixel on the last frame, so text drawn straight over moving scenery is covered even with nothing masked beside it.\nOnly while the world is drawn, so a stopped scene gains nothing.\nA world edge that stays put while its lighting flickers can be caught too, the same still-scenery limit the mask has elsewhere";
-	ui_category = "Held edges";
-	ui_category_toggle = true;
-> = false;
-
-//How far the luma step across an edge may move between two frames and still read as the same edge, in
-//whole levels. A thin stroke is partly transparent, so its step moves with the world behind it by that
-//share of the world's own change: the slack has to clear that, or the very case this exists for fails.
-uniform float AutoMaskEdgeHoldSlack <
-	__UNIFORM_SLIDER_FLOAT1
-	ui_label = "Edge step drift allowed (levels)";
-	ui_tooltip = "How much the brightness step across an edge may change from one frame to the next and still count as the same edge in the same place.\nA thin edge is part see-through, so its step moves with the scenery behind it, and this has to be wide enough for that.\nRaise it if a label over scenery is not protected; lower it if scenery is protected";
-	ui_category = "Held edges";
-	ui_min = 0.0; ui_max = 128.0;
-	ui_step = 1.0;
-> = 48.0;
-
-//How strong the step across an edge must be before it can be held at all, in whole levels. Drawn text is
-//drawn at full contrast; the world's own texture edges are the faint ones, and a faint edge is what
-//flickering light moves by a small absolute amount while it holds its direction, which the slack alone
-//cannot refuse.
-uniform float AutoMaskEdgeHoldStep <
-	__UNIFORM_SLIDER_FLOAT1
-	ui_label = "Brightness step needed to count (levels)";
-	ui_tooltip = "How large the brightness step across an edge has to be before it can be protected this way.\nText is drawn at high contrast, so raising this rejects the scenery's own faint edges; too high and the label stops being protected";
-	ui_category = "Held edges";
-	ui_min = 0.0; ui_max = 255.0;
-	ui_step = 1.0;
-> = 96.0;
-
-//Frames of a held edge's own witness before it is claimed. Its own pair rather than AutoMaskRise's: this
-//witness passes on a share of frames rather than in an unbroken run, so what it needs is a rise long
-//enough that an intermittent edge cannot bank it, against a fall long enough to bridge its own gaps.
-uniform float AutoMaskEdgeRise <
-	__UNIFORM_DRAG_FLOAT1
-	ui_label = "Frames a held edge must stand before it counts";
-	ui_tooltip = "Frames of the edge test's agreement a pixel needs before the edge it sits on is protected.\nA coincidence on one frame contributes one frame of credit instead of claiming at once.\nRaise it if scenery is still caught; lower it if a label over moving scenery fails to appear";
-	ui_category = "Held edges";
-	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
-	ui_step = 1.0;
-> = 30.0;
-
-//Frames a held edge takes to release. Deliberately longer than AutoMaskFall, whose 15 suits a witness that
-//fails in runs: this one fails on single frames, so a slow release is what carries a stroke across its own
-//gaps. It is also the crossfade back to the still witness when the camera settles, which claims the rim
-//outright once nothing behind it changes.
-uniform float AutoMaskEdgeFall <
-	__UNIFORM_DRAG_FLOAT1
-	ui_label = "Frames a held edge takes to release";
-	ui_tooltip = "Frames the edge test has to disagree before the protection fades out.\nThe edge test passes and fails frame by frame, so this has to be long enough to bridge its own gaps.\nLonger keeps a stroke through a flickering edge; shorter releases scenery sooner";
-	ui_category = "Held edges";
-	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
-	ui_step = 1.0;
-> = 60.0;
-
 #if AutoMaskCompute == 1
 	//How long a colour lingers in the average the drift comparison reads, catching a shift too small
 	//to cross a level between two frames. 0 turns it off.
@@ -370,6 +309,67 @@ uniform float AutoMaskHue <
 	ui_min = 0.0; ui_max = 100.0;
 	ui_step = 1.0;
 > = 25.0;
+
+//Certifies a pixel as interface by the edge it sits on, not by a claim beside it: a contour whose luma
+//step stood at this same pixel last frame too. A stroke's edge holds while the world behind its rim
+//flickers; a world edge under a moving view lands elsewhere. Read only while the world is drawn.
+uniform bool AutoMaskEdgeHold <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Protect an edge that holds still";
+	ui_tooltip = "On, a pixel on a strong edge is protected while that same edge stood at the same pixel on the last frame, so text drawn straight over moving scenery is covered even with nothing masked beside it.\nOnly while the world is drawn, so a stopped scene gains nothing.\nA world edge that stays put while its lighting flickers can be caught too, the same still-scenery limit the mask has elsewhere";
+	ui_category = "Held edges";
+	ui_category_toggle = true;
+> = false;
+
+//How far the luma step across an edge may move between two frames and still read as the same edge, in
+//whole levels. A thin stroke is partly transparent, so its step moves with the world behind it by that
+//share of the world's own change: the slack has to clear that, or the very case this exists for fails.
+uniform float AutoMaskEdgeHoldSlack <
+	__UNIFORM_SLIDER_FLOAT1
+	ui_label = "Edge step drift allowed (levels)";
+	ui_tooltip = "How much the brightness step across an edge may change from one frame to the next and still count as the same edge in the same place.\nA thin edge is part see-through, so its step moves with the scenery behind it, and this has to be wide enough for that.\nRaise it if a label over scenery is not protected; lower it if scenery is protected";
+	ui_category = "Held edges";
+	ui_min = 0.0; ui_max = 128.0;
+	ui_step = 1.0;
+> = 48.0;
+
+//How strong the step across an edge must be before it can be held at all, in whole levels. Drawn text is
+//drawn at full contrast; the world's own texture edges are the faint ones, and a faint edge is what
+//flickering light moves by a small absolute amount while it holds its direction, which the slack alone
+//cannot refuse.
+uniform float AutoMaskEdgeHoldStep <
+	__UNIFORM_SLIDER_FLOAT1
+	ui_label = "Brightness step needed to count (levels)";
+	ui_tooltip = "How large the brightness step across an edge has to be before it can be protected this way.\nText is drawn at high contrast, so raising this rejects the scenery's own faint edges; too high and the label stops being protected";
+	ui_category = "Held edges";
+	ui_min = 0.0; ui_max = 255.0;
+	ui_step = 1.0;
+> = 96.0;
+
+//Frames of a held edge's own witness before it is claimed. Its own pair rather than AutoMaskRise's: this
+//witness passes on a share of frames rather than in an unbroken run, so what it needs is a rise long
+//enough that an intermittent edge cannot bank it, against a fall long enough to bridge its own gaps.
+uniform float AutoMaskEdgeRise <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Frames a held edge must stand before it counts";
+	ui_tooltip = "Frames of the edge test's agreement a pixel needs before the edge it sits on is protected.\nA coincidence on one frame contributes one frame of credit instead of claiming at once.\nRaise it if scenery is still caught; lower it if a label over moving scenery fails to appear";
+	ui_category = "Held edges";
+	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
+	ui_step = 1.0;
+> = 30.0;
+
+//Frames a held edge takes to release. Deliberately longer than AutoMaskFall, whose 15 suits a witness that
+//fails in runs: this one fails on single frames, so a slow release is what carries a stroke across its own
+//gaps. It is also the crossfade back to the still witness when the camera settles, which claims the rim
+//outright once nothing behind it changes.
+uniform float AutoMaskEdgeFall <
+	__UNIFORM_DRAG_FLOAT1
+	ui_label = "Frames a held edge takes to release";
+	ui_tooltip = "Frames the edge test has to disagree before the protection fades out.\nThe edge test passes and fails frame by frame, so this has to be long enough to bridge its own gaps.\nLonger keeps a stroke through a flickering edge; shorter releases scenery sooner";
+	ui_category = "Held edges";
+	ui_min = 1.0; ui_max = 10.0 * AutoMaskTargetFPS;
+	ui_step = 1.0;
+> = 60.0;
 
 //Targets
 //Accumulator ping-pong: .r=confidence/debt, .g=hold, .b=motion, .a=whether the verdict could speak,
@@ -975,9 +975,8 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	float contourLift = AutoMaskContour ? 1.0 : 0.0;
 	float3 rgbCentre = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	float lumaCentre = AutoMaskLuma(rgbCentre);
-	//The loop's own centre step contributes only what the two taps above already gave: at zero offset
-	//the luma is the centre's own, so the edge test passes, and the neighbour is the centre verdict.
-	float nearby = step(0.5, centre.r);
+	//The centre pixel's own claim is added once after the held-edge block so a dual claim is not doubled.
+	float nearby = 0.0;
 	//Retention's row pre-test rides the closing's own +-1 taps, which it takes for the mask anyway: a
 	//fill must be beside a claim, and the row's two sides are in hand here for free. The column's are
 	//not, so they are read only where the row cannot open the walk.
@@ -1100,7 +1099,7 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		mask = 1.0;
 		claimed = 1.0;
 	}
-	nearby += step(0.5, edge);
+	nearby += max(step(0.5, centre.r), step(0.5, edge));
 	edgeStore = edge;
 	//.b is the centre's own verdict, which the vertical pass needs to count a column or a diagonal:
 	//those runs cross this pass rather than lying along it, so a row count cannot supply them. It is
