@@ -1041,8 +1041,8 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
 	float r = floor(AutoMaskDilate + 0.5);
-	//The box has its own radius, one pixel wide at least so the gate always has a share to read.
-	float reach = max(floor(AutoMaskIsolation + 0.5), 1.0);
+	//The box has its own radius when the gate is on; off, zero keeps the loop from walking past grow.
+	float reach = AutoMaskIsolated ? max(floor(AutoMaskIsolation + 0.5), 1.0) : 0.0;
 	//The live side: this frame's verdict, which the accumulator wrote to B. Writing it back to A here
 	//is the back-edge, so next frame's accumulator reads this frame.
 	float4 centre = tex2D(AutoAccumB, texcoord);
@@ -1066,8 +1066,12 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//fill must be beside a claim, and the row's two sides are in hand here for free. The column's are
 	//not, so they are read only where the row cannot open the walk.
 	float rowNear = 0.0;
-	//A tap past both radii feeds neither term, so the loop spans only the larger radius.
-	float span = min(max(r, reach), AUTOMASK_DILATE_MAX);
+	//A tap past every active term feeds nothing; retention still needs i = +-1 for rowNear.
+	float span = min(max(r, max(reach, AutoMaskEstablished ? 1.0 : 0.0)), AUTOMASK_DILATE_MAX);
+	#if AutoMaskEdgeHold == 1
+		float lumaLeft = 0.0;
+		float lumaRight = 0.0;
+	#endif
 
 	for (int i = -int(span); i <= int(span); i++){
 		if (i == 0)
@@ -1081,9 +1085,14 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		float verdict = step(0.5, neighbour);
 		//A claimed tap is a contour the mask itself holds, so the grow radius may cross to it.
 		float keep = 0.0;
-		if (inRange)
-			keep = max(AutoMaskEdgeKeep(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb), lumaCentre, true),
-			           contourLift * verdict);
+		if (inRange){
+			float tapLuma = AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb);
+			#if AutoMaskEdgeHold == 1
+				if (i == -1) lumaLeft = tapLuma;
+				if (i == 1) lumaRight = tapLuma;
+			#endif
+			keep = max(AutoMaskEdgeKeep(tapLuma, lumaCentre, true), contourLift * verdict);
+		}
 		//The count is the verdict, unbounded by luma: a contour inside a HUD must not cost it support.
 		nearby += abs(float(i)) <= reach ? verdict : 0.0;
 		//Retention's row witness, off the tap already in hand: its two sides sit at i = +-1 and need no
@@ -1157,8 +1166,12 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//A contour that stood here last frame is a claim a stroke over live world can make for itself.
 	float4 beforeCentre = tex2D(AutoHistory, texcoord);
 	float lumaBefore = AutoMaskLuma(beforeCentre.rgb);
-	float4 nowTaps = float4(AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-texel.x, 0.0)).rgb),
-	                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(texel.x, 0.0)).rgb),
+	[branch]
+	if (r < 1.0){
+		lumaLeft = AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-texel.x, 0.0)).rgb);
+		lumaRight = AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(texel.x, 0.0)).rgb);
+	}
+	float4 nowTaps = float4(lumaLeft, lumaRight,
 	                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, -texel.y)).rgb),
 	                        AutoMaskLuma(tex2D(ReShade::BackBuffer, texcoord + float2(0.0, texel.y)).rgb));
 	float4 beforeTaps = float4(AutoMaskLuma(tex2D(AutoHistory, texcoord + float2(-texel.x, 0.0)).rgb),
@@ -1208,7 +1221,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 {
 	float2 texel = BUFFER_PIXEL_SIZE;
 	float r = floor(AutoMaskDilate + 0.5);
-	float reach = max(floor(AutoMaskIsolation + 0.5), 1.0);
+	float reach = AutoMaskIsolated ? max(floor(AutoMaskIsolation + 0.5), 1.0) : 0.0;
 	float4 centre = tex2D(AutoDilate, texcoord);
 	float mask = centre.r;
 	float lumaCentre = centre.a;
@@ -1458,23 +1471,29 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		//Contour view: the pixels the crossing adds, reading AutoHistory so anti-bloom and downstream
 		//effects cannot corrupt the luma step. Inequality matches AutoMaskEdgeKeep (<=).
 		if (!UIDebugMotion && UIDebugContour && AutoMaskContour){
-			float2 texel = BUFFER_PIXEL_SIZE;
-			float ownLuma = AutoMaskLuma(stored.rgb);
 			bool crossed = false;
-			int contourReach = int(floor(AutoMaskDilate + 0.5));
-			[loop]
-			for (int k = 1; k <= contourReach; k++){
-				[unroll]
-				for (int d = 0; d < 4; d++){
-					int ox = (d == 0) ? k : ((d == 1) ? -k : 0);
-					int oy = (d == 2) ? k : ((d == 3) ? -k : 0);
-					float2 uv = texcoord + float2(ox, oy) * texel;
-					float stepLuma = abs(AutoMaskLuma(tex2D(AutoHistory, uv).rgb) - ownLuma) * 255.0;
-					crossed = crossed || (step(0.5, tex2D(AutoAccumB, uv).r) > 0.5 && stepLuma > AutoMaskEdge);
+			[branch]
+			if (verdict < 0.5){
+				float2 texel = BUFFER_PIXEL_SIZE;
+				float ownLuma = AutoMaskLuma(stored.rgb);
+				int contourReach = int(floor(AutoMaskDilate + 0.5));
+				[loop]
+				for (int k = 1; k <= contourReach && !crossed; k++){
+					[unroll]
+					for (int d = 0; d < 4; d++){
+						int ox = (d == 0) ? k : ((d == 1) ? -k : 0);
+						int oy = (d == 2) ? k : ((d == 3) ? -k : 0);
+						float2 uv = texcoord + float2(ox, oy) * texel;
+						if (step(0.5, tex2Dlod(AutoAccumB, float4(uv, 0.0, 0.0)).r) > 0.5){
+							float stepLuma = abs(AutoMaskLuma(tex2Dlod(AutoHistory, float4(uv, 0.0, 0.0)).rgb) - ownLuma) * 255.0;
+							if (stepLuma > AutoMaskEdge)
+								crossed = true;
+						}
+					}
 				}
 			}
 			mark = float3(1.0, 1.0, 0.0);   //yellow: what the crossing would add
-			tint = (!(verdict > 0.5) && crossed) ? 1.0 : 0.0;
+			tint = crossed ? 1.0 : 0.0;
 		}
 		color = lerp(color, mark, tint * 0.7);
 
