@@ -21,9 +21,13 @@
 #endif
 
 //Runs the accumulator and gate as compute, so the gate counts every pixel rather than sampling a
-//16x16 grid with four taps. Needs D3D11 or newer, or Vulkan.
+//16x16 grid with four taps. Needs D3D11+, OpenGL 4.3+, or Vulkan; defaults on where supported.
 #ifndef AutoMaskCompute
-	#define AutoMaskCompute		0		// [0 or 1] 1 uses compute shaders: a more accurate mask, at some cost in speed and memory
+	#if (__RENDERER__ >= 0xb000 && __RENDERER__ < 0x10000) || __RENDERER__ >= 0x14300
+		#define AutoMaskCompute		1		// [0 or 1] 1 uses compute shaders: a more accurate mask, at some cost in speed and memory
+	#else
+		#define AutoMaskCompute		0		// [0 or 1] 1 uses compute shaders: a more accurate mask, at some cost in speed and memory
+	#endif
 #endif
 
 //Frame rate the frame-count caps are sized for: each cap is a duration in seconds times this.
@@ -31,12 +35,10 @@
 	#define AutoMaskTargetFPS		60	// [30 to 240] frame rate the frame-count caps are sized for
 #endif
 
-//Adds the depth buffer to the picture as the witness to the world being drawn. Off, the reading is the
-//picture's own; on, the tick below picks between depth added to the picture and depth alone. Needs
-//depth buffer access (ReShade's Depth Buffer settings), which online games often block; with no depth
-//bound the picture's own reading is used exactly.
+//Uses the depth buffer as the witness to the world being drawn. Defaults on and falls back to the
+//picture when no depth buffer is bound; set to 0 to drop the depth target when depth is blocked.
 #ifndef AutoMaskDepthMotion
-	#define AutoMaskDepthMotion		0	// [0 or 1] 1 adds the depth buffer to the world-drawn reading; off, the picture alone
+	#define AutoMaskDepthMotion		1	// [0 or 1] 1 adds the depth buffer to the world-drawn reading; off, the picture alone
 #endif
 
 //Protects strong edges that hold still across frames. Owns the texAutoEdgeA/texAutoEdgeB ping-pong.
@@ -114,15 +116,17 @@ uniform float AutoMaskMotion <
 		ui_step = 0.001;
 	> = 0.05;
 
+	uniform bool AutoMaskHasDepth < source = "bufready_depth"; >;
+
 	//Which witness the world-drawn reading is taken from: off, depth added to the picture; on, depth
-	//alone, so a scene whose only motion is texture reads as stopped. Depth alone needs a bound depth
-	//buffer: with none the premise never fires.
+	//alone, so a scene whose only motion is texture reads as stopped. Falls back to the picture when
+	//no depth buffer is bound.
 	uniform bool AutoMaskDepthOnly <
 		__UNIFORM_SLIDER_BOOL1
 		ui_label = "Depth only, not added to the picture";
-		ui_tooltip = "On, the world-drawn reading comes from the depth buffer alone, so animating textures no longer count as the world moving.\nOff, the reading is depth added to the picture's own.\nNeeds the depth buffer: with none bound, the world never reads as drawn";
+		ui_tooltip = "On, the world-drawn reading comes from the depth buffer alone, so animating textures no longer count as the world moving.\nOff, the reading is depth added to the picture's own.\nFalls back to the picture automatically when no depth buffer is bound.";
 		ui_category = "Is the scene in motion?";
-	> = false;
+	> = true;
 
 	//The vertical field of view the surface orientation is reconstructed with. It only tilts that
 	//reconstruction: a floor or ceiling reads as up-facing whatever it is set to.
@@ -269,7 +273,7 @@ uniform float AutoMaskEps <
 		ui_tooltip = "On, the RGB step is measured from the scene each frame rather than read from the slider.\nThe step is set where only a sliver of the screen still changes above it.";
 		ui_category = "RGB step detection";
 		ui_category_toggle = true;
-	> = false;
+	> = true;
 
 	//The measured step is the smallest change size 1-8 at which no more than this share of the screen
 	//is still changing by that much or more.
@@ -553,12 +557,6 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//The stored offset against the frame it was taken from, which is `before`: adding it back gives
 		//the average the ramp reads.
 		float3 drift = tex2Dlod(AutoDriftA, float4(texcoord, 0.0, 0.0)).rgb + before;
-		#if AutoMaskDepthMotion == 1
-			//The depth the world's drawing is read from. Both sides are the depth buffer's own constant
-			//when none is bound, so the difference is zero.
-			float depthNow = ReShade::GetLinearizedDepth(texcoord);
-			float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
-		#endif
 		//The comparison subtracts the level counts, not the quantized colours: those differ by a float
 		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive. The history
 		//is 8-bit, so only the live sample is quantized onto that grid.
@@ -584,53 +582,56 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		[branch]
 		if (AutoMaskAutoStep)
 			deadband = clamp(tex2Dlod(AutoStep, float4(0.5, 0.5, 0.0, 0.0)).r, 1.0, 8.0);
-		#if AutoMaskDepthMotion == 1
-			//The world being drawn, measured on depth: the overlay writes no depth, so a panel cannot
-			//hide the drawing as it hides it in the picture. Under an upscaler, widen the comparison to
-			//the 3x3 neighbourhood of last frame's depth at internal-texel stride to absorb Halton jitter.
-			float depthScale = AutoMaskDepthScale();
-			float depthMin = depthBefore;
-			float depthMax = depthBefore;
-			[branch]
-			if (depthScale < 0.999){
-				float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
-				[unroll]
-				for (int dy = -1; dy <= 1; dy++){
-					[unroll]
-					for (int dx = -1; dx <= 1; dx++){
-						if (dx == 0 && dy == 0)
-							continue;
-						float d = tex2Dlod(AutoDepth, float4(texcoord + float2(dx, dy) * jitterStep, 0.0, 0.0)).r;
-						depthMin = min(depthMin, d);
-						depthMax = max(depthMax, d);
-					}
-				}
-			}
-			float depthMoved = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
-			float motion = depthMoved;
-			[branch]
-			if (!AutoMaskDepthOnly)
-				motion = max(max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
-				                 smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift)),
-				             depthMoved);
-		#else
-			float motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
-			                   smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift));
-		#endif
 		//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 		bool upright = false;
 		#if AutoMaskDepthMotion == 1
-			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
-			//interior depth so unbound 0/1 buffers and skybox stay in the picture motion tally.
-			if (depthNow > 1e-5 && depthNow < 0.999){
-				float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-				float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
-				float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
-				float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
-				float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
-				float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
-				upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+			float motion = 0.0;
+			[branch]
+			if (AutoMaskHasDepth){
+				//The world being drawn, measured on depth: the overlay writes no depth, so a panel cannot
+				//hide the drawing as it hides it in the picture. Under an upscaler, widen the comparison to
+				//the 3x3 neighbourhood of last frame's depth at internal-texel stride to absorb Halton jitter.
+				float depthNow = ReShade::GetLinearizedDepth(texcoord);
+				float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
+				float depthScale = AutoMaskDepthScale();
+				float depthMin = depthBefore;
+				float depthMax = depthBefore;
+				[branch]
+				if (depthScale < 0.999){
+					float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+					[unroll]
+					for (int dy = -1; dy <= 1; dy++){
+						[unroll]
+						for (int dx = -1; dx <= 1; dx++){
+							if (dx == 0 && dy == 0)
+								continue;
+							float d = tex2Dlod(AutoDepth, float4(texcoord + float2(dx, dy) * jitterStep, 0.0, 0.0)).r;
+							depthMin = min(depthMin, d);
+							depthMax = max(depthMax, d);
+						}
+					}
+				}
+				motion = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
+				//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
+				//interior depth so skybox and invalid values stay in the picture motion tally.
+				if (depthNow > 1e-5 && depthNow < 0.999){
+					float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
+					float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
+					float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
+					float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
+					float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
+					float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
+					upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+				}
 			}
+			[branch]
+			if (!(AutoMaskDepthOnly && AutoMaskHasDepth))
+				motion = max(max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
+				                 smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift)),
+				             motion);
+		#else
+			float motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff),
+			                   smoothstep(deadband, deadband * AUTOMASK_DRIFT_LAG, maxDrift));
 		#endif
 		float stable = (maxDiff < deadband && maxDrift < deadband && clipped == 0.0) ? 1.0 : 0.0;
 
@@ -840,53 +841,54 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	//The deadband is a level count: a change of that many levels or more is motion, anything less is
 	//still. The ramp spans a fixed three levels, footed one under, so its own level reads a quarter.
 	float deadband = AutoMaskDeadband();
+	//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
+	bool upright = false;
 	#if AutoMaskDepthMotion == 1
-		//The depth reading joins the motion the reduce counts, not the verdict. Under an upscaler,
-		//widen the comparison to the 3x3 neighbourhood of last frame's depth at internal-texel stride.
-		float depthNow = ReShade::GetLinearizedDepth(texcoord);
-		float depthBefore = tex2D(AutoDepth, texcoord).r;
-		float depthScale = AutoMaskDepthScale();
-		float depthMin = depthBefore;
-		float depthMax = depthBefore;
+		float motion = 0.0;
 		[branch]
-		if (depthScale < 0.999){
-			float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
-			[unroll]
-			for (int dy = -1; dy <= 1; dy++){
+		if (AutoMaskHasDepth){
+			//The depth reading joins the motion the reduce counts, not the verdict. Under an upscaler,
+			//widen the comparison to the 3x3 neighbourhood of last frame's depth at internal-texel stride.
+			float depthNow = ReShade::GetLinearizedDepth(texcoord);
+			float depthBefore = tex2Dlod(AutoDepth, float4(texcoord, 0.0, 0.0)).r;
+			float depthScale = AutoMaskDepthScale();
+			float depthMin = depthBefore;
+			float depthMax = depthBefore;
+			[branch]
+			if (depthScale < 0.999){
+				float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 				[unroll]
-				for (int dx = -1; dx <= 1; dx++){
-					if (dx == 0 && dy == 0)
-						continue;
-					float d = tex2Dlod(AutoDepth, float4(texcoord + float2(dx, dy) * jitterStep, 0.0, 0.0)).r;
-					depthMin = min(depthMin, d);
-					depthMax = max(depthMax, d);
+				for (int dy = -1; dy <= 1; dy++){
+					[unroll]
+					for (int dx = -1; dx <= 1; dx++){
+						if (dx == 0 && dy == 0)
+							continue;
+						float d = tex2Dlod(AutoDepth, float4(texcoord + float2(dx, dy) * jitterStep, 0.0, 0.0)).r;
+						depthMin = min(depthMin, d);
+						depthMax = max(depthMax, d);
+					}
 				}
 			}
+			motion = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
+			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
+			//interior depth so skybox and invalid values stay in the picture motion tally.
+			if (depthNow > 1e-5 && depthNow < 0.999){
+				float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
+				float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
+				float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
+				float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
+				float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
+				float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
+				upright = AutoMaskDepthInvariant(camP, camPx, camPy);
+			}
 		}
-		float depthMoved = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
-		float motion = depthMoved;
 		[branch]
-		if (!AutoMaskDepthOnly)
-			motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff), depthMoved);
+		if (!(AutoMaskDepthOnly && AutoMaskHasDepth))
+			motion = max(smoothstep(deadband - 1.0, deadband + 2.0, maxDiff), motion);
 	#else
 		float motion = smoothstep(deadband - 1.0, deadband + 2.0, maxDiff);
 	#endif
 	float stable = (maxDiff < deadband && clipped == 0.0) ? 1.0 : 0.0;
-	//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
-	bool upright = false;
-	#if AutoMaskDepthMotion == 1
-		//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
-		//interior depth so unbound 0/1 buffers and skybox stay in the picture motion tally.
-		if (depthNow > 1e-5 && depthNow < 0.999){
-			float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
-			float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
-			float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
-			float3 camP = AutoMaskCamPos(texcoord * 2.0 - 1.0, halfFOV, depthNow);
-			float3 camPx = AutoMaskCamPos((texcoord + depthDx) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDx));
-			float3 camPy = AutoMaskCamPos((texcoord + depthDy) * 2.0 - 1.0, halfFOV, ReShade::GetLinearizedDepth(texcoord + depthDy));
-			upright = AutoMaskDepthInvariant(camP, camPx, camPy);
-		}
-	#endif
 
 	float gain = AutoMaskRate(AutoMaskRise);
 	float cost = AutoMaskRate(AutoMaskFall);
@@ -1263,9 +1265,11 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	//With retention on, 1.0 means claim-worthy (verdict or a hold) and AUTOMASK_ALPHA_GROWTH a pixel the
 	//closing merely grew into, so growth cannot seed a hold.
 	#if AutoMaskDepthMotion == 1
-		//This frame's depth, for the next frame's comparison. A frame with no depth bound stores the
-		//depth buffer's own constant, so comparing it against itself next frame is no change.
-		depthStore = ReShade::GetLinearizedDepth(texcoord).xxxx;
+		//This frame's depth, for the next frame's comparison. Skip the fetch when no depth buffer is bound.
+		depthStore = 0.0.xxxx;
+		[branch]
+		if (AutoMaskHasDepth)
+			depthStore = ReShade::GetLinearizedDepth(texcoord).xxxx;
 	#endif
 	#if AutoMaskEdgeHold == 1
 		//The held edge's back-edge: copy the counter measured by PS_DilateH for next frame's read.

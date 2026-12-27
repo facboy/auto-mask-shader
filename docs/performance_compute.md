@@ -1,9 +1,9 @@
 # Performance: the compute and depth paths
 
-What the two configurations that ship off cost when they are on. Both default to `0` because they need a
-device or a depth buffer, not because they are worse: `AutoMaskCompute=1` is the more accurate mask and
-`AutoMaskDepthMotion=1` is the better witness where depth is available. `docs/performance.md` measures
-the shipped pixel default; this is what differs off the same compiled bytecode. §2's depth-only branch,
+What the compute and depth configurations cost when on. `AutoMaskCompute` defaults on where
+`__RENDERER__` supports compute (D3D11+, OpenGL 4.3+, Vulkan), and `AutoMaskDepthMotion` defaults on
+with a `bufready_depth` fallback to the picture when no depth buffer is bound. `docs/performance.md`
+measures the pixel path; this is what differs off the same compiled bytecode. §2's depth-only branch,
 §3's narrowing and §4's guarded step fetch are all built.
 
 Companions: `docs/performance.md` (the default path's measured cost, and the bytecode method),
@@ -120,8 +120,8 @@ instead.
 
 `deadband = AutoMaskAutoStep ? clamp(tex2Dlod(AutoStep, …).r, 1.0, 8.0) : AutoMaskDeadband()` selected
 between the measured step and the slider, and fxc emitted the fetch ahead of the `movc`, so the 1×1
-`texAutoStep` was sampled at every pixel of `CS_Accum` and thrown away whenever the toggle was off — its
-default. It now builds `AutoMaskDeadband()` and refines it inside `[branch] if (AutoMaskAutoStep)`, so
+`texAutoStep` was sampled at every pixel of `CS_Accum` and thrown away whenever the toggle was off.
+It now builds `AutoMaskDeadband()` and refines it inside `[branch] if (AutoMaskAutoStep)`, so
 the fetch sits in `if_nz cb0[3].y` and the toggle-off path issues no sample. `CS_Accum` 195 → **197** and
 256 → **258**, two static slots for one fetch off every pixel: the accumulator has six unconditional
 taps, so it is one in six of its samples at the default. Only the four compute variants' `CS_Accum`

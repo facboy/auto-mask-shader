@@ -1179,6 +1179,7 @@ def stage_workspace(source: Path, definitions: dict[str, str]) -> None:
     for path in workspace:
         shutil.copy(path, WORK / path.name)
     prelude = ["#define __RESHADE__ 52000", "#define __RESHADE_FXC__ 1",
+               "#define __RENDERER__ 0xb000",
                "#define BUFFER_WIDTH      2560", "#define BUFFER_HEIGHT     1440",
                "#define BUFFER_RCP_WIDTH  (1.0 / 2560.0)",
                "#define BUFFER_RCP_HEIGHT (1.0 / 1440.0)", "#define RGBA8 28"]

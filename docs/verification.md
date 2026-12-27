@@ -427,13 +427,13 @@ looking at is current.
   limit of the fix: it excludes pixels pinned at a rail, not merely dark ones, since a static black
   backdrop is indistinguishable from a wall — a very dark view can still put a high setting out of
   reach, and that is a slider question rather than a bug.
-- **The depth check, `AutoMaskDepthMotion`, on both paths.** It ships off as a definition, so the first
-  check is that the mask with it at `0` is **byte-identical** to the pre-change mask — the hashes cover
-  that off-GPU. With it at `1`: open a *large* opaque menu over a moving world and the corner marker
+- **The depth check, `AutoMaskDepthMotion`, on both paths.** It defaults to `1` and guards its reads
+  on `AutoMaskHasDepth` (`bufready_depth`), so set it to `0` when comparing against the pure pixel
+  path — the hashes cover that off-GPU. With it at `1`: open a *large* opaque menu over a moving world and the corner marker
   must stay magenta while it is open and the mask must go on forming, which is the case the switch
   exists for. Then the negative control: in a game with no depth bound (or a game whose depth ReShade
-  has not found) the mask must be exactly the `AutoMaskDepthMotion = 0` mask, since the unbound texture
-  reads as a constant and the depth term is zero. The panel over an already-stopped world is *not* fixed
+  has not found) `AutoMaskHasDepth` is false, so depth work is skipped and the mask must match the
+  `AutoMaskDepthMotion = 0` mask. The panel over an already-stopped world is *not* fixed
   and must not appear to be: with the world paused the depth stops too. **Depth step counted as a change
   (metres)** is a real distance, uniform across the screen where a share of the depth fell off with
   range: **walking forward over plain scenery with a HUD up must keep the corner marker magenta**, and
@@ -479,17 +479,18 @@ looking at is current.
   flat depth term is not this case — a rotation swings the sampled distance at every silhouette — so
   the flat term there is a far-plane or depth-settings fault, recognised by the opposite symptom: a
   genuine element failing to be captured while the view moves.
-- **The witness experiment, `AutoMaskDepthOnly`, inside the depth guard and on both paths.** `motion`
-  becomes the depth term alone rather than `max(depth, picture)`, so the premise reads viewpoint change
-  rather than picture change. The panel's three states are the switch off (picture alone), the switch on
-  with this off (both) and both on (depth alone), so the check covers the labelling as well as the
-  arithmetic. Off-GPU it must be **absent** with `AutoMaskDepthMotion = 0`, and the additive path must
-  be unchanged with it false — a false switch that changed an entry-point hash would mean the branch was
-  not free. In a game, with the depth buffer missing or mis-configured the **corner marker is stuck
-  yellow**, because the depth term is zero and the premise never fires: that is the switch being on with
-  no usable depth, not a broken mask. Then, in a scene whose only movement is texture with the camera
-  still: with the switch off the marker is magenta and still world is claimed (the case above), with it
-  on the marker goes yellow and the mask holds.
+- **The witness experiment, `AutoMaskDepthOnly`, inside the depth guard and on both paths.** Defaults
+  on; `motion` becomes the depth term alone rather than `max(depth, picture)` when `AutoMaskHasDepth`
+  is true, so the premise reads viewpoint change rather than picture change. The panel's three states
+  are the switch off (picture alone), the switch on with this off (both) and both on (depth alone), so
+  the check covers the labelling as well as the arithmetic. Off-GPU it must be **absent** with
+  `AutoMaskDepthMotion = 0`, and the additive path must be unchanged with it false — a false switch that
+  changed an entry-point hash would mean the branch was not free. In a game with no depth bound,
+  `AutoMaskHasDepth` is false so it falls back to picture motion; with depth bound and mis-configured,
+  the **corner marker is stuck yellow**, because the depth term is zero and the premise never fires.
+  Then, in a scene whose only movement is texture with the camera still: with the switch off the marker
+  is magenta and still world is claimed (the case above), with it on the marker goes yellow and the mask
+  holds.
 - The exact comparison, at `AutoMaskEps = 1`, where it is a visible change rather than an arithmetic
   one: the motion view over a large smooth gradient — a sky, a wall lit by a lamp — must show a red rim
   wherever the ramp crosses a level, since every one-level change trips the verdict where only the

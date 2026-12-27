@@ -39,8 +39,9 @@ compile-time switches that add to it are explained after them.
 
 Four switches are compile-time, so changing one recompiles the shader rather than taking effect
 instantly, and each hides the settings only it can read: **anti-bloom** (on by default), the
-**diagnostics overlay** (off), **Use Compute Shaders** (off) and the **depth check** (off). Everything
-else takes effect live.
+**diagnostics overlay** (off), **Use Compute Shaders** (on where the game supports D3D11+, OpenGL
+4.3+ or Vulkan; off on D3D9/D3D10) and the **depth check** (on by default). Everything else takes
+effect live.
 
 ### Frame timing
 
@@ -66,7 +67,7 @@ The depth settings below need the **depth check** switch, explained further down
 | --- | --- |
 | **Motion needed to trust stillness (percent)** | How much of the screen has to be changing before a still pixel is taken for interface. Raise it if scenery keeps getting caught, lower it if a HUD fails to appear. A very dark view can put a high setting out of reach. |
 | **Depth step counted as a change (metres)** | How far a surface must move toward or away from you in one frame to count as the world being redrawn, as a real distance in metres. Raise it if depth noise keeps the world reading as drawn over a stopped scene, lower it if walking fails to register. |
-| **Depth only, not added to the picture** | On, the world-drawn reading comes from the depth buffer alone, so textures that animate no longer count as the world moving; off, it is depth added to the picture's own. It helps in the rare views where the picture is busy but the viewpoint is not, and it has a cost: an element arriving while the camera is still may not be added until the view moves, and with no depth buffer bound the world never reads as drawn — so give it a preset of its own rather than leaving it on. |
+| **Depth only, not added to the picture** | On by default. The world-drawn reading comes from the depth buffer alone, so textures that animate no longer count as the world moving; off, it is depth added to the picture's own. When no depth buffer is bound it falls back to the picture automatically. |
 | **Camera field of view (degrees)** | The camera's vertical field of view, used to work out which way each surface faces so a floor or ceiling can be left out of the depth reading. A wrong value tilts that reading rather than changing which surfaces are left out. |
 | **Depth upscaler preset** | Matches your temporal upscaler's render scale (DLSS, FSR, XeSS, TAAU) so sub-pixel camera jitter stops making depth shimmer. **Auto** (default) reads `_MARTYSMODS_TAAU_SCALE` if set in Global Preprocessor Definitions and falls back to Native (`1.0`). |
 
@@ -92,7 +93,7 @@ The settings always in play.
 
 | Setting | What it does |
 | --- | --- |
-| **Auto-detect RGB step** | On, the RGB step is measured from the scene each frame rather than read from the slider, so the picture's own noise is forgiven automatically. Start here if you have ever found yourself nudging that slider. |
+| **Auto-detect RGB step** | On by default. The RGB step is measured from the scene each frame rather than read from the slider, so the picture's own noise is forgiven automatically. Turn off if you want to set the RGB step slider manually. |
 | **Noise floor (percent)** | How strict that measurement is, as a share of the screen. Lower forgives more; higher keeps the smallest movements at the cost of admitting more noise as motion. Shown only while auto-detect is on. |
 
 ### Isolated pixels
@@ -166,9 +167,10 @@ Depth can help decide when the world is being drawn, the question the whole mask
 the UI writes no depth: a panel drawn over the scene takes the scene's own depth, so depth sees
 the world and never the interface.
 
-It is off by default for two reasons. Depth buffer access is not always there — online games often block
-it. It also needs ReShade's Depth Buffer settings to be correct. Generally, if available it is probably
-more accurate and should be used alone (i.e. Depth only enabled).
+It is on by default, with **Depth only** on too, and uses ReShade's `bufready_depth` check to fall
+back to the picture automatically whenever no depth buffer is bound. It still needs ReShade's Depth
+Buffer settings to be correct when depth is bound. Set `AutoMaskDepthMotion` to `0` if a game
+permanently blocks depth and you want to drop the depth target.
 
 ### Use Compute Shaders
 
@@ -176,9 +178,9 @@ On, the mask is more accurate: it picks up smaller and more local movement, so l
 protected and fine detail is caught more reliably. It also adds settings that do some tuning for you —
 measuring the picture's own noise automatically, and watching for scenery that drifts slowly.
 
-It is off by default because it costs a little more GPU time and roughly 45 MB more memory at 1440p.
-It also needs a Direct3D 11 or newer game, or Vulkan — on Direct3D 9 or 10 leave it off, as the effect
-will not build with it on. Turn it on if your card and frame rate can spare it.
+It defaults on when the game uses Direct3D 11+, OpenGL 4.3+ or Vulkan, and off on Direct3D 9 or 10.
+It costs a little more GPU time and roughly 45 MB more memory at 1440p; set `AutoMaskCompute` to `0`
+if you need to turn it off.
 
 ## What it can't do
 

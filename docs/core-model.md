@@ -69,14 +69,13 @@ interpolating across silhouettes.
 **`AutoMaskDepthOnly` is the other question asked of the same cue:** whether the premise should read
 *viewpoint* change rather than *picture* change. The two controls split the three states — the switch off
 is the picture alone, the switch on with this off is depth added to the picture, and the switch on with
-this on is depth alone. With the checkbox on, `motion` becomes the depth term alone, so a depth-static
-scene reads as stopped and only its geometry moving — a camera move, a scene change, an animated mesh —
-marks the world drawn. It trades the colour share's failure for the depth share's: a textural-only scene
-now withholds stillness from a genuine HUD, and with no bound depth the term is zero, so the world never
-reads as drawn and the mask never forms. It owns no pass, shader or target, so it is a live checkbox
-inside the depth guard, and `README.md` states both. `docs/ui-isolation-options.md` §5.10 is the option it
-measures — the case it serves turns up in very few views in a game, which is what makes the selector the
-whole of the answer.
+this on is depth alone. Both `AutoMaskDepthMotion` and `AutoMaskDepthOnly` default on, guarded by
+ReShade's `bufready_depth` uniform (`AutoMaskHasDepth`): when no depth buffer is bound, depth work is
+skipped and `motion` falls back to the picture alone instead of stalling the mask. With depth bound and
+the checkbox on, `motion` becomes the depth term alone, so a depth-static scene reads as stopped and
+only its geometry moving — a camera move, a scene change, an animated mesh — marks the world drawn. It
+owns no pass, shader or target, so it is a live checkbox inside the depth guard, and `README.md` states
+the default and fallback. `docs/ui-isolation-options.md` §5.10 is the option it measures.
 
 `AutoMaskEps` counts whole levels out of 255 — the only unit an 8-bit history has — so a fractional value
 is a position that cannot exist, and its minimum is 1: one level is the smallest movement there is and so
