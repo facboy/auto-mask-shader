@@ -102,7 +102,8 @@ here — `bank`, `gate`, `hold`, `motion` — both are listed under it.
   proved motionless, so it never reads as a hold; moves onto and off a rail are ordinary changes, and a
   single pinned channel does not void the verdict. In a stopped scene it is a one-way door. The rails are
   hardcoded full range, not a setting: a game presenting limited range has its own black and white
-  elsewhere, which the **level readout** is the instrument for.
+  elsewhere, which the **level readout** is the instrument for. `AutoMaskClipBlack` and `AutoMaskClipWhite`
+  (both on by default) toggle the `0` and `255` rails independently.
 - **hold (the held frame)** — while the world is not drawn a still pixel is carried over untouched: no
   rise, no fall, no heal. One-sided, so a moving pixel still falls.
 - **one-way door** — the property that follows from the hold and the clip exclusion: a stopped scene can

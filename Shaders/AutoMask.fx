@@ -230,6 +230,22 @@ uniform bool AutoMaskNeighbour <
 	ui_category = "AutoMask";
 > = false;
 
+//Pure-black rail exclusion: on, flat 0 is treated as clipped rather than still and cannot enter the mask.
+uniform bool AutoMaskClipBlack <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Ignore pure black (0)";
+	ui_tooltip = "On, a pixel at all 0 is treated as clipped rather than still and cannot enter the mask.\nOff, pure black is judged like any other colour — turn off if the HUD draws solid pure-black elements.";
+	ui_category = "AutoMask";
+> = true;
+
+//Pure-white rail exclusion: on, flat 255 is treated as clipped rather than still and cannot enter the mask.
+uniform bool AutoMaskClipWhite <
+	__UNIFORM_SLIDER_BOOL1
+	ui_label = "Ignore pure white (255)";
+	ui_tooltip = "On, a pixel at all 255 is treated as clipped rather than still and cannot enter the mask.\nOff, pure white is judged like any other colour — turn off if the HUD draws solid pure-white elements.";
+	ui_category = "AutoMask";
+> = true;
+
 //RGB change deadband in whole levels out of 255, the smallest change counted as motion. It decides
 //only whether a pixel moved; what moving costs is AutoMaskRise and AutoMaskFall's business. Declared
 //last in "AutoMask" so its row sits above the section that measures it.
@@ -552,7 +568,8 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//A pinned colour voids stillness on either side of the pair: saturation, not stillness, plus the
 		//drift average's own two rails.
 		float clipped = AutoMaskClipped(now, before)
-		              + all(drift == 0.0.xxx) + all(drift == 1.0.xxx);
+		              + (AutoMaskClipBlack && all(drift == 0.0.xxx))
+		              + (AutoMaskClipWhite && all(drift == 1.0.xxx));
 		float3 diff = abs(nowLevels - beforeLevels);
 		//The long-baseline reading against the same deadband: how far the frame has got from where
 		//its colour has been. Either comparison calling it motion is motion. Its ramp is footed at the

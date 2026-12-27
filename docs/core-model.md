@@ -108,7 +108,9 @@ The cost is a frame presented as flat 0 or flat 255 — a letterbox bar, a hard 
 the range — earning nothing while it holds; that is the side to be wrong on, because a clipped backdrop
 filling the mask is the failure the verdict exists to prevent. In a stopped scene the exclusion is also a
 one-way door: a pinned frame takes the moving branch, so the letterboxed region keeps losing mask until
-the colour un-pins.
+the colour un-pins. Two live checkboxes, `AutoMaskClipBlack` and `AutoMaskClipWhite` (both on by
+default), toggle the `0` and `255` rails independently for games whose HUD renders at flat `0` or
+flat `255`.
 
 Stillness is only a hint — the world holds still too — and motion is proof, so the per-pixel signal is
 trusted asymmetrically. A change that lasts longer than the hold is **remembered** as what re-rendering

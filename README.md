@@ -82,6 +82,8 @@ The settings always in play.
 | **Protect an edge that holds still** | Off by default. On, a pixel on a strong edge is protected while that same edge stood at the same pixel on the previous frame, which is what a piece of drawn text has and the scenery behind it does not: a letter's outline stays put while the world behind its see-through fringe changes, and a world edge moves as the camera or the light does. This is what covers text drawn straight over moving scenery, where nothing masked sits beside it to grow from. It has to be **earned** like anything else: one frame of agreement is credit, not a claim, so **Frames a held edge must stand before it counts** is how long the edge has to keep agreeing before it is protected — raise it to push caught scenery back out — and **Frames a held edge takes to release** is how long it then stays once the agreement stops. It only adds anything while the world is moving, so a stopped scene gains nothing from it — a settled camera hands the edge back to the ordinary stillness test, which claims it outright once nothing behind it changes. **Brightness step needed to count** sets how strong the edge must be, since text is drawn at high contrast and scenery's own edges are faint; **Edge step drift allowed** sets how much that step may change between frames and still count as the same edge. Raise the brightness step if scenery keeps being caught, and leave the drift allowance alone unless a label over scenery fails to appear. |
 | **Drift horizon (seconds)** *(Use Compute Shaders only)* | How long the slow colour average the drift comparison reads remembers. It catches scenery that shifts by less than one step of colour a frame — a skybox panning slowly — which the frame-to-frame comparison cannot see. `0` turns the comparison off. |
 | **Stop specks entering the mask** | Off by default. On, a still pixel with no protected pixel beside it takes twice as long to be added, so lone specks and scenery are not added to the mask; a solid element still appears normally. |
+| **Ignore pure black (0)** | On by default. Treats pixels at pure black (`0`) as clipped rather than still so crushed shadows and letterbox bars never enter the mask. Turn it off if a game's HUD draws solid pure-black elements. |
+| **Ignore pure white (255)** | On by default. Treats pixels at pure white (`255`) as clipped rather than still so blown-out skies and hard flashes never enter the mask. Turn it off if a game's HUD draws solid pure-white elements. |
 | **RGB step counted as a change** | How much a pixel's colour may change between two frames before it counts as motion, as a number of colour steps out of 255. A colour is stored with 256 possible values, so `1` is the most sensitive: any change at all counts as motion. Raise it only if the overlay shows red over things genuinely not moving — noise, dithering, temporal anti-aliasing — at the cost of no longer seeing the smallest movements. It decides whether a pixel moved, never what moving costs. |
 
 ### RGB step detection
@@ -211,9 +213,11 @@ time:
   but animation that outlasts that window falls out. This is the trade that keeps a stopped scene from
   filling in. **Keep an already-claimed pixel through a move** is the exception for the parts of an element
   that were already in the mask, since a protected pixel beside them still vouches for them.
-- **A frame that is fully black or fully white never counts as still**, since a colour at the top or
-  bottom of its range may be saturated rather than motionless. A letterbox bar or a hard fade gains no
-  protection while it stays that colour.
+- **A frame that is fully black or fully white never counts as still** while **Ignore pure black (0)**
+  and **Ignore pure white (255)** are on (both default to on), since a colour at the top or bottom of
+  its range may be saturated rather than motionless. Turn off either checkbox if a game's HUD draws
+  solid pure-black or pure-white elements, at the risk of masking crushed shadows, letterbox bars or a
+  blown-out sky.
 - **Interface that animates for a long stretch loses its protection.** Raise **Frames of change absorbed
   before a still pixel starts decaying out of the mask**, or turn on **Keep an already-claimed pixel
   through a move** so the animating parts are held by the protected part of the element around them.

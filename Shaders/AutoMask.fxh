@@ -14,13 +14,16 @@ bool AutoMaskDrawn(float share)
 	return share * 100.0 > AutoMaskMotion;
 }
 
-//Pinned-colour count over the sampled pair: a colour held at 0 or 255 shows no difference, but that is
-//saturation, not stillness, so it voids the still verdict. `all` keeps each term scalar, avoiding the
-//X3206 truncation warning fxc emits for a vector form.
+//Pinned-colour count over the sampled pair, with each rail gated by AutoMaskClipBlack/AutoMaskClipWhite.
+//`all` keeps each term scalar, avoiding the X3206 truncation warning fxc emits for a vector form.
 int AutoMaskClipped(float3 now, float3 before)
 {
-	return all(now == 0.0.xxx) + all(now == 1.0.xxx)
-	     + all(before == 0.0.xxx) + all(before == 1.0.xxx);
+	int c = 0;
+	if (AutoMaskClipBlack)
+		c += all(now == 0.0.xxx) + all(before == 0.0.xxx);
+	if (AutoMaskClipWhite)
+		c += all(now == 1.0.xxx) + all(before == 1.0.xxx);
+	return c;
 }
 
 #if AutoMaskDepthMotion == 1
