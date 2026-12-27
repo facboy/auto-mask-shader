@@ -70,11 +70,8 @@ JOBS = threading.Semaphore(MAX_JOBS)
 PROFILES = frozenset(("ps_5_0", "cs_5_0"))
 ENTRY_NAME = re.compile(r"^\w+$")
 UPLOAD_NAME = re.compile(r"^\w[\w.\-]*$")
-INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]*)"', re.M)
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"]*)"|<([^>]*)>)', re.M)
 
-# A path this service will not resolve: a drive letter, a UNC share, a rooted
-# path, or a `..` anywhere in it.
-DRIVE_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 PROBE = "float4 PS_Probe() : SV_Target { return float4(0, 0, 0, 0); }\n"
 
 
@@ -191,10 +188,11 @@ def guard_includes(files: dict[str, bytes]) -> None:
     """
     for name, data in files.items():
         text = data.decode("utf-8", "replace")
-        for target in INCLUDE.findall(text):
-            parts = target.replace("\\", "/").split("/")
-            if (not target or DRIVE_ABSOLUTE.match(target) or target.startswith("/")
-                    or ".." in parts):
+        for match in INCLUDE.finditer(text):
+            target = match.group(1) if match.group(1) is not None else match.group(2)
+            normalized = target.replace("\\", "/")
+            if (not target or ":" in target or normalized.startswith("/")
+                    or ".." in normalized.split("/")):
                 raise Refusal(400, "%s includes %r, which leaves the job directory"
                               % (name, target))
 
@@ -304,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
             size = int(length)
         except ValueError:
             raise Refusal(400, "Content-Length is not a number")
+        if size < 0:
+            raise Refusal(400, "Content-Length is negative")
         if size > MAX_BODY:
             raise Refusal(413, "the body is %d bytes, over the %d-byte cap"
                           % (size, MAX_BODY))
@@ -336,24 +336,21 @@ class Handler(BaseHTTPRequestHandler):
         files = uploads(body)
         guard_includes(files)
         with JOBS:
-            jobdir = tempfile.mkdtemp(prefix="fxc-endpoint-")
-            try:
+            with tempfile.TemporaryDirectory(prefix="fxc-endpoint-") as jobdir:
                 job = Path(jobdir)
                 place(job, files)
                 if self.path == "/v1/preprocess":
                     return preprocess(job, self.exe)
                 return compile_entries(job, self.exe, body)
-            finally:
-                # No state between requests: the uploaded tree goes with the job.
-                for child in sorted(Path(jobdir).glob("*")):
-                    child.unlink(missing_ok=True)
-                Path(jobdir).rmdir()
 
     def _reply(self, status: int, answer: dict) -> None:
         payload = json.dumps(answer).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
+        if status >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(payload)
 

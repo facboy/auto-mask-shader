@@ -187,7 +187,7 @@ ANNOTATION = re.compile(
 # compiled. Both patterns are deliberately NOT line-anchored: a generated entry
 # point can sit mid-line once macros expand.
 PIXEL_ENTRY_POINT = re.compile(
-    r'(?:float4|float3|float2|void)\s+(\w+)\s*\([^)]*\)\s*:\s*SV_Target')
+    r'(?:float[234]?|void)\s+(\w+)\s*\([^)]*\)\s*:\s*SV_Target[0-7]?\b')
 # A compute entry point is a void function, addressed by a group-size attribute on
 # it or by a thread-addressing parameter. ReShade takes the group size from the
 # function or inline in the pass, so either shape is an entry point; a pass
@@ -560,10 +560,11 @@ def probe_header(exe: Path) -> str:
 
 def d3dcompiler_path(exe: Path) -> Path | None:
     """The `d3dcompiler_47.dll` the loader binds: beside the exe, then the system copies."""
-    system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-    for candidate in (exe.with_name("d3dcompiler_47.dll"),
-                      system / "System32" / "d3dcompiler_47.dll",
-                      system / "SysWOW64" / "d3dcompiler_47.dll"):
+    candidates = [exe.with_name("d3dcompiler_47.dll")]
+    for root in (Path(os.environ.get("SystemRoot", r"C:\Windows")), Path("/mnt/c/Windows")):
+        candidates.append(root / "System32" / "d3dcompiler_47.dll")
+        candidates.append(root / "SysWOW64" / "d3dcompiler_47.dll")
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
@@ -993,8 +994,13 @@ def source_prose_lines(path: Path) -> list[tuple[int, str]]:
     """
     text = path.read_text(encoding="utf-8", errors="replace")
     if path.suffix in (".fx", ".fxh"):
-        return [(number, line) for number, line in prose_lines(text)
-                if line.strip().startswith("//")]
+        hits: list[tuple[int, str]] = []
+        for number, line in prose_lines(text):
+            stripped = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+            idx = stripped.find("//")
+            if idx != -1:
+                hits.append((number, stripped[idx:]))
+        return hits
     kept: list[tuple[int, str]] = []
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         if token.type == tokenize.COMMENT:
@@ -1091,7 +1097,7 @@ def cmd_init(args) -> int:
     for name in HEADERS:
         dest = WORK / name
         url = HEADER_URL.format(HEADER_COMMIT, name)
-        with urllib.request.urlopen(url) as response:
+        with urllib.request.urlopen(url, timeout=60) as response:
             payload = response.read()
         digest = hashlib.sha256(payload).hexdigest()
         if dest.is_file() and sha256_file(dest) == digest:
@@ -1116,11 +1122,12 @@ def cmd_init(args) -> int:
 # -------------------------------------------------------------------------- check
 
 def without_comments(text: str) -> str:
-    """The source with `//` comments dropped, so prose cannot trip a guard.
+    """The source with `/* ... */` and `//` comments dropped, so prose cannot trip a guard.
 
     This file's own tooltips name the spellings the guards below refuse, and a
     comment quoting one is not a use of it.
     """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
 
@@ -1230,7 +1237,8 @@ def strip_for_fxc(text: str) -> str:
     # below would rewrite it into valid HLSL and the check would pass a shader the
     # game cannot load. The dimension letter is capital in ReShade's lexer, so a
     # lowercased one is exactly that case.
-    misspelled = MISSPELLED_STORAGE.search(without_comments(text))
+    code = drop_comments_and_strings(text)
+    misspelled = MISSPELLED_STORAGE.search(code)
     if misspelled:
         fail("%r is not a ReShade keyword; the dimension letter is "
              "capital (storage, storage1D, storage2D, storage3D). ReShade "
@@ -1240,7 +1248,7 @@ def strip_for_fxc(text: str) -> str:
     # Loud guard, on the same reasoning as the storage keyword one above: the
     # intrinsic name is case sensitive, and the translation below would rewrite
     # a lowercased one into valid HLSL, so the misspelling has to fail here.
-    misspelled_access = MISSPELLED_STORAGE_ACCESS.search(without_comments(text))
+    misspelled_access = MISSPELLED_STORAGE_ACCESS.search(code)
     if misspelled_access:
         fail("%r is not a ReShade intrinsic; the dimension letter is "
              "capital (tex1Dfetch, tex2Dfetch, tex3Dfetch and their store "
@@ -1253,7 +1261,7 @@ def strip_for_fxc(text: str) -> str:
     # with X3000 -- `float sample = ...` did exactly that. Comments and string
     # literals are dropped first, since `sample` is an ordinary English word and
     # this file's own tooltips say it.
-    reserved = RESERVED_WORD.search(drop_comments_and_strings(text))
+    reserved = RESERVED_WORD.search(code)
     if reserved:
         fail("%r is a reserved word in ReShade's lexer, so it cannot be "
              "an identifier there and the effect fails at load with X3000 "
@@ -1266,7 +1274,6 @@ def strip_for_fxc(text: str) -> str:
     # X3004 -- which is a shader that passes this check and fails in the game.
     # A definition of the same name is read out so a shader supplying its own is
     # not refused for calling it.
-    code = without_comments(text)
     defined = set(FUNCTION_DEFINITION.findall(code))
     not_in_reshade = [name for name in NOT_IN_RESHADE_CALL.findall(code)
                       if name not in defined]
@@ -1325,7 +1332,7 @@ def guard_storage_index(text: str, names: set[str]) -> None:
     which is exactly how this reached a real game. Reading and writing a storage
     goes through `tex2Dfetch`/`tex2Dstore` (see `translate_storage_access`).
     """
-    code = without_comments(text)
+    code = drop_comments_and_strings(text)
     for name in sorted(names):
         if re.search(r'\b%s\s*\[' % re.escape(name), code):
             fail("'%s' is a storage object, which cannot be indexed in "
@@ -1360,6 +1367,8 @@ def call_arguments(text: str, open_paren: int) -> tuple[list[str], int]:
         else:
             current += char
         index += 1
+    if depth != 0:
+        fail("unbalanced parentheses in call argument list")
     arguments.append(current)
     return [argument.strip() for argument in arguments], index
 
@@ -1469,7 +1478,7 @@ def technique_bindings(preprocessed: str) -> list[Pass]:
     technique that loses a compute pass cannot pass for a technique that never
     had one.
     """
-    text = without_comments(preprocessed)
+    text = drop_comments_and_strings(preprocessed)
     out: list[Pass] = []
     for tech, body in technique_blocks(text):
         passes = PASS.findall(body)
