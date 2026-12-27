@@ -12,21 +12,22 @@ Files reviewed:
 - `tools/fxc-endpoint.example.toml`
 - `tools/pyproject.toml`
 
-Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and `uv run tools/verify_shaders.py check --hashes` against the pinned `fxc` endpoint (`Microsoft (R) HLSL Shader Compiler 10.1`, `fxc.exe 3c1d8f3aa0d1c970`). All 16 variants compiled with bytecode, zero warnings, and matching instruction-count histograms. No in-game ReShade run was performed.
+Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and `uv run tools/verify_shaders.py check --hashes` against the pinned `fxc` endpoint (`Microsoft (R) HLSL Shader Compiler 10.1`, `fxc.exe 3c1d8f3aa0d1c970`). All 32 variants compiled with bytecode, zero warnings, and matching instruction-count histograms. No in-game ReShade run was performed.
 
 ### Compile Check Summary
 
 - Compiler identity: matches `tools/fxc.lock` (`fxc.exe 3c1d8f3aa0d1c970`).
-- Result: `PASS -- every entry point compiled, with bytecode and a matching histogram` (16/16 variants, 0 warnings).
-- Representative instruction counts (`AutoMaskAntiBloom=1`):
-  - `default`: `PS_Accum` 90, `PS_Motion` 27, `PS_MotionAvg` 24, `PS_DilateH` 266, `PS_DilateV` 79, `PS_AntiBloom` 7, `PS_Restore` 6.
-  - `diagnostics`: `PS_Restore` 121 (other passes match `default`).
-  - `default-compute`: `CS_Accum` 195, `CS_Finish` 66, `PS_DilateH` 269, `PS_DilateV` 79, `PS_AntiBloom` 7, `PS_Restore` 6.
-  - `diagnostics-compute`: `CS_Accum` 221, `CS_Finish` 77, `PS_DilateH` 269, `PS_DilateV` 79, `PS_AntiBloom` 7, `PS_Restore` 205.
-  - `default-depth`: `PS_Accum` 149, `PS_DilateH` 264, `PS_DilateV` 83 (other passes match `default`).
-  - `diagnostics-depth`: `PS_Restore` 168.
-  - `default-compute-depth`: `CS_Accum` 256, `CS_Finish` 66, `PS_DilateH` 267, `PS_DilateV` 83, `PS_AntiBloom` 7, `PS_Restore` 6.
-  - `diagnostics-compute-depth`: `CS_Accum` 283, `CS_Finish` 77, `PS_DilateH` 267, `PS_DilateV` 83, `PS_AntiBloom` 7, `PS_Restore` 252.
+- Result: `PASS -- every entry point compiled, with bytecode and a matching histogram` (32/32 variants, 0 warnings).
+- Representative instruction counts (`AutoMaskAntiBloom=1`, `AutoMaskEdgeHold=0`):
+  - `default`: `PS_Accum` 90, `PS_Motion` 27, `PS_MotionAvg` 24, `PS_DilateH` 166, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 6.
+  - `diagnostics`: `PS_Restore` 119 (other passes match `default`).
+  - `default-compute`: `CS_Accum` 195, `CS_Finish` 66, `PS_DilateH` 170, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 6.
+  - `diagnostics-compute`: `CS_Accum` 221, `CS_Finish` 77, `PS_DilateH` 170, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 205.
+  - `default-depth`: `PS_Accum` 161, `PS_DilateH` 166, `PS_DilateV` 81 (other passes match `default`).
+  - `diagnostics-depth`: `PS_Restore` 170.
+  - `default-compute-depth`: `CS_Accum` 268, `CS_Finish` 66, `PS_DilateH` 170, `PS_DilateV` 81, `PS_AntiBloom` 7, `PS_Restore` 6.
+  - `diagnostics-compute-depth`: `CS_Accum` 294, `CS_Finish` 77, `PS_DilateH` 170, `PS_DilateV` 81, `PS_AntiBloom` 7, `PS_Restore` 254.
+- `*-edge` variants (`AutoMaskEdgeHold=1`) enable `texAutoEdgeA`/`texAutoEdgeB` (`PS_DilateH` 267 on `default-compute-depth-edge`, `PS_DilateV` 83).
 - `antibloom-off*` variants drop `PS_AntiBloom` with identical instruction counts and hashes on remaining entry points.
 
 ## 2. Shaders (`Shaders/AutoMask.fx` & `Shaders/AutoMask.fxh`)
@@ -41,7 +42,7 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 
 ### Medium / Architecture, Diagnostics & Performance
 
-- **Unconditional `texAutoEdgeA`/`texAutoEdgeB` allocation and MRT writes (`AutoMask.fx:375-382, 926-933, 1068, 1075-1081, 1138, 1495-1520`).** Two full-resolution `R16F` targets (14.75 MB at 1440p, 33.18 MB at 4K) are allocated unconditionally and read/written every frame via MRT in `PS_DilateH` and `PS_DilateV` even when `AutoMaskEdgeHold` is off (the default). Under `AGENTS.md` ("A feature with a pass, a shader or a target of its own gets a definition"), this belongs behind a `#if` switch or needs a target-free design.
+- **[Fixed] Unconditional `texAutoEdgeA`/`texAutoEdgeB` allocation and MRT writes (`AutoMask.fx:375-382, 926-933, 1068, 1075-1081, 1138, 1495-1520`).** Two full-resolution `R16F` targets (14.75 MB at 1440p, 33.18 MB at 4K) were allocated and written every frame even with `AutoMaskEdgeHold` off. Resolved: `AutoMaskEdgeHold` is a `#ifndef` switch (default `0`) guarding its uniforms, targets, samplers, helpers, and MRT bindings; `default` `PS_DilateH` drops from 270 to 166 instructions and `PS_DilateV` from 79 to 77.
 - **`UIDebugProvenance` mislabels held-edge pixels (`AutoMask.fx:1344-1356`).** A pixel claimed by `AutoMaskEdgeHold` (`verdict < 0.5`, `stored.a == 1.0`) renders magenta (retention) when `AutoMaskEstablished` is on, and blue (grow radius) when `AutoMaskEstablished` is off.
 - **Redundant `#if AutoMaskDiagnostics == 1` and step-readout guard (`AutoMask.fx:1317, 1398-1425`).** Line 1409 nests `#if AutoMaskDiagnostics == 1` inside an already-open `#if AutoMaskDiagnostics == 1` block. Because the step readout (`AutoMaskAutoStep`) sits inside the outer guard (and `AutoMaskDigit`/`AutoMaskCellDigit` at line 1277 require `AutoMaskDiagnostics == 1`), the step readout does not draw when `AutoMaskDiagnostics == 0`, contradicting `AGENTS.md`.
 
@@ -72,7 +73,7 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 
 - Server-side argv reconstruction and per-file SHA-256 verification in `tools/fxc_endpoint.py`.
 - Compiler identity pinning in `tools/fxc.lock`.
-- Loud-failure guards in `tools/verify_shaders.py`: `RESERVED_WORD`, `NOT_IN_RESHADE`, `MISSPELLED_STORAGE`, instruction-count vs histogram cross-check, and the 16-variant matrix.
+- Loud-failure guards in `tools/verify_shaders.py`: `RESERVED_WORD`, `NOT_IN_RESHADE`, `MISSPELLED_STORAGE`, instruction-count vs histogram cross-check, and the 32-variant matrix.
 
 ## 4. Prioritized Action Items
 
@@ -82,7 +83,7 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 4. [Fixed] Guard `AutoMaskDepthInvariant` (`AutoMask.fxh:47-52`) against zero-length normals and unbound constant depth.
 5. [Fixed] Move the `Held edges` uniforms (`AutoMask.fx:185-237`) out of the middle of the `AutoMask` category so `AutoMask` renders as one contiguous heading.
 6. [Fixed in `8d009e8`] Reject negative `Content-Length`, close connections on early `POST` errors, and tighten `guard_includes` in `tools/fxc_endpoint.py`.
-7. Gate `texAutoEdgeA`/`texAutoEdgeB` behind a `#if` switch (or remove the targets) per `AGENTS.md`.
+7. [Fixed] Gate `texAutoEdgeA`/`texAutoEdgeB` behind a `#if` switch (or remove the targets) per `AGENTS.md`.
 8. Fix `UIDebugProvenance` held-edge labelling, remove the redundant nested `#if AutoMaskDiagnostics == 1` (and align the step-readout guard with `AGENTS.md`).
 9. [Fixed in `8d009e8`] Switch `tools/verify_shaders.py` guards from `without_comments` to `drop_comments_and_strings`, add WSL fallback in `d3dcompiler_path`, and add a timeout in `cmd_init`.
 10. Clean up minor items: drop dead `(1.0 - stable)` in `AutoMaskDecay`, add `[branch]` on `AutoMaskEdgeHold`/`AutoMaskNeighbour`, align `AutoMaskDensity` doc vs widget, sample `(0.5, 0.5)` for `AutoStep`/`AutoLevel`, and use `TemporaryDirectory` in `fxc_endpoint.py` (done in `8d009e8`).

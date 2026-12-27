@@ -144,13 +144,15 @@ BASE_VARIANTS = (
     ("diagnostics", {"AutoMaskDiagnostics": "1"}),
     ("antibloom-off-diagnostics", {"AutoMaskAntiBloom": "0", "AutoMaskDiagnostics": "1"}),
 )
-# The compute switch swaps a pass for one of another type instead of removing it,
-# and the depth switch adds a pass at full resolution, so both are crossed with
-# everything rather than added beside the four: a guard that drops or misbinds a
-# pass has to show at every setting and neither switch may hide the other's.
+# The compute switch swaps a pass for one of another type, the depth switch adds
+# a full-resolution target, and the held-edge switch adds its ping-pong targets,
+# so all three are crossed with everything.
 VARIANTS = tuple(
-    (name + ("-compute" if compute else "") + ("-depth" if depth else ""),
-     dict(definitions, AutoMaskCompute=str(compute), AutoMaskDepthMotion=str(depth)))
+    (name + ("-compute" if compute else "") + ("-depth" if depth else "")
+     + ("-edge" if edge else ""),
+     dict(definitions, AutoMaskCompute=str(compute), AutoMaskDepthMotion=str(depth),
+          AutoMaskEdgeHold=str(edge)))
+    for edge in (0, 1)
     for depth in (0, 1)
     for compute in (0, 1)
     for name, definitions in BASE_VARIANTS

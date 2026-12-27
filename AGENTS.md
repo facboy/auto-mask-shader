@@ -128,12 +128,12 @@ carries no drift channel.
   correct across resolutions; absolute pixel numbers do not.
 - Every pixel shader keeps `float4 pos : SV_Position` as its **first** parameter, even though no body
   reads it: it is what pushes the UV onto `v1`. See `docs/review.md` §2.1.
-- Four structural switches are preprocessor definitions, not sliders: `AutoMaskAntiBloom`,
-  `AutoMaskDiagnostics`, `AutoMaskCompute` and `AutoMaskDepthMotion`. Each is `#ifndef`-guarded with
-  `// [0 or 1]` annotations, and each guards everything the feature owns — its pass and technique entry,
-  its shader, and any `texture`/`sampler` only it uses — because ReShade allocates every declared
-  target. Values tuned by watching stay live sliders. `AutoMaskTargetFPS` is a further definition but
-  not a structural switch; see `docs/editing-conventions.md`.
+- Five structural switches are preprocessor definitions, not sliders: `AutoMaskAntiBloom`,
+  `AutoMaskDiagnostics`, `AutoMaskCompute`, `AutoMaskDepthMotion` and `AutoMaskEdgeHold`. Each is
+  `#ifndef`-guarded with `// [0 or 1]` annotations, and each guards everything the feature owns — its
+  pass and technique entry, its shader, and any `texture`/`sampler` only it uses — because ReShade
+  allocates every declared target. Values tuned by watching stay live sliders. `AutoMaskTargetFPS` is a
+  further definition but not a structural switch; see `docs/editing-conventions.md`.
 - **A feature with a pass, a shader or a target of its own gets a definition; a branch inside an
   existing pass gets a live checkbox** carrying `ui_category_toggle`. Admission, retention, the
   isolation gate and the contour crossing are checkboxes on this rule.
@@ -152,7 +152,7 @@ carries no drift channel.
 - The **contour crossing is a live checkbox, not a definition** (`AutoMaskContour`), a branch inside the
   two closing passes that lifts the luma bound only at a claimed tap, so a crossed pixel stays growth.
   See `docs/core-model.md`.
-- The **held edge is a live checkbox, not a definition** (`AutoMaskEdgeHold`), the one *temporal* term: a
+- The **held edge is a structural definition (`AutoMaskEdgeHold`)**, the one *temporal* term: a
   contour whose luma step stood at the same pixel last frame. It is the only protection for thin
   interface over live world. Its witness is one frame's agreement and it **earns** like everything else, off
   its own `AutoMaskEdgeRise`/`AutoMaskEdgeFall` counter rather than the accumulator's pair, because the
@@ -160,8 +160,8 @@ carries no drift channel.
   threshold never fires at the shares it actually reaches. Fall over rise is correct here and the
   `AutoMaskFall` rule does not apply. The rise is a **duration that runs the inverse way** — a longer rise is
   harder to enter, and it is what refuses an intermittent world edge while a steady label still ramps in.
-  Its counter is the `texAutoEdgeA`/`texAutoEdgeB` ping-pong, ridden as a fourth render target on the
-  closing. See `docs/core-model.md`.
+  Its counter is the `texAutoEdgeA`/`texAutoEdgeB` ping-pong, guarded by `AutoMaskEdgeHold` and ridden as
+  an extra render target on the closing. See `docs/core-model.md`.
 - The **tile map instrument was removed, and it is not a candidate to restore.** See
   `docs/ui-isolation-options.md` §6 and `docs/performance_diagnostics.md` §3.
 - The **confidence view**, the **provenance view** and the **contour view** are per-pixel instruments
@@ -205,9 +205,9 @@ Nothing here is automatically testable, so verification is a review pass plus an
   different compiler would stale `docs/performance*.md` silently. That pin is what keeps a hash meaningful
   now that the endpoint is the only compiler this checkout uses. The local path is deliberately not
   pinned. See `docs/verification.md`.
-- The check compiles **sixteen variants** — `AutoMaskAntiBloom` and `AutoMaskDiagnostics` each at 0 and
-  1, crossed with `AutoMaskCompute` and `AutoMaskDepthMotion` at 0 and 1 — because a `#if` guard can
-  drop a pass from a technique body.
+- The check compiles **thirty-two variants** — `AutoMaskAntiBloom`, `AutoMaskDiagnostics`,
+  `AutoMaskCompute`, `AutoMaskDepthMotion` and `AutoMaskEdgeHold` each at 0 and 1 — because a `#if`
+  guard can drop a pass or target binding from a technique body.
 - **A warning is a failure, not a note**, and **the check must fail loudly on missing data** (ten named
   cases). Some spellings cannot be checked by compiling because the tool rewrites them before `fxc` sees
   them; those are pinned by the tool instead. Do not "tidy" any of these guards back. See
