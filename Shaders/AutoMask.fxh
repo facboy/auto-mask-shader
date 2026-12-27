@@ -48,8 +48,9 @@ float AutoMaskDepthScale()
 //depth range [beforeMin, beforeMax]. Linearized depth times the far plane gives metres, footed at half.
 float AutoMaskDepthMoved(float now, float beforeMin, float beforeMax, float metres)
 {
-	float moved = max(max(beforeMin - now, now - beforeMax), 0.0) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE;
-	return smoothstep(metres * 0.5, metres, moved);
+	float moved = saturate(max(beforeMin - now, now - beforeMax)) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE;
+	float t = saturate(moved * 2.0 / metres - 1.0);
+	return t * t * (3.0 - 2.0 * t);
 }
 
 //Camera-space position of a pixel from its depth and screen offset, so a surface's orientation can be
@@ -114,12 +115,12 @@ float2 AutoMaskDecay(float conf, float held, bool stable, bool drawn, float earn
 	} else if (held < AutoMaskForget){
 		held += 1.0;
 	} else {
-		conf = conf - cost * (1.0 - stable);
+		conf = conf - cost;
 		if (AutoMaskMoveMemory > 0.0){
 			//Floored, not snapped: the memory is how deep a *sustained* move banks, and a lone blip
 			//that snapped to it banked the whole memory for a single frame, pinning every dithered
 			//pixel below the claim line that retention needs.
-			conf = max(conf, -cost * AutoMaskMoveMemory * (1.0 - stable));
+			conf = max(conf, -cost * AutoMaskMoveMemory);
 		}
 	}
 	return float2(conf, held);

@@ -561,9 +561,13 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//The comparison subtracts the level counts, not the quantized colours: those differ by a float
 		//residue -- 0.9999999 for most adjacent pairs -- which the deadband would forgive. The history
 		//is 8-bit, so only the live sample is quantized onto that grid.
-		float3 nowLevels = round(now * 255.0);
+		#if defined(BUFFER_COLOR_BIT_DEPTH) && BUFFER_COLOR_BIT_DEPTH == 8 && (!defined(BUFFER_COLOR_SPACE) || BUFFER_COLOR_SPACE <= 1)
+			float3 nowLevels = now * 255.0;
+		#else
+			float3 nowLevels = round(now * 255.0);
+			now = nowLevels / 255.0;
+		#endif
 		float3 beforeLevels = before * 255.0;
-		now = nowLevels / 255.0;
 		//A pinned colour voids stillness on either side of the pair: saturation, not stillness, plus the
 		//drift average's own two rails.
 		float clipped = AutoMaskClipped(now, before)
@@ -573,16 +577,16 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//The long-baseline reading against the same deadband: how far the frame has got from where
 		//its colour has been. Either comparison calling it motion is motion. Its ramp is footed at the
 		//deadband and tops out at AUTOMASK_DRIFT_LAG deadbands, the bound the average is held in below.
-		float3 driftDiff = abs(now - drift) * 255.0;
+		float3 driftDiff = abs(now - drift);
 		float maxDiff = max(diff.r, max(diff.g, diff.b));
-		float maxDrift = max(driftDiff.r, max(driftDiff.g, driftDiff.b));
+		float maxDrift = max(driftDiff.r, max(driftDiff.g, driftDiff.b)) * 255.0;
 		//The step is tuned (AutoMaskEps) or measured (last frame's histogram); the clamp keeps an
 		//unwritten target off the slider's own scale. The measured fetch sits inside the branch, so the
 		//toggle off does not sample the 1x1 target to discard it.
 		float deadband = AutoMaskDeadband();
 		[branch]
 		if (AutoMaskAutoStep)
-			deadband = clamp(tex2Dfetch(AutoStep, int2(0, 0)).r, 1.0, 8.0);
+			deadband = max(tex2Dfetch(AutoStep, int2(0, 0)).r, 1.0);
 		//Whether this pixel sits on a floor or ceiling, which the depth reading leaves out.
 		bool upright = false;
 		#if AutoMaskDepthMotion == 1
@@ -742,7 +746,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		}
 
 		if (live){
-			tex2Dstore(AutoAccumStore, int2(tid.xy), float4(clamp(conf, -cost * AutoMaskMoveMemory, 1.0), held, motion, 1.0));
+			tex2Dstore(AutoAccumStore, int2(tid.xy), float4(max(conf, -cost * AutoMaskMoveMemory), held, motion, 1.0));
 			//The offset, not the average: `now` is this frame's colour, which the closing stores as
 			//`before`, and next frame's read adds it back. Half precision then keeps the creep the channel
 			//exists for.
@@ -786,7 +790,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 		//no more than AutoMaskNoiseFloor percent of the pixels that could move above it, else the value stands.
 		if (AutoMaskAutoStep){
 			float floorCount = AutoMaskNoiseFloor * 0.01 * max(float(activeCount), 1.0);
-			float step = AutoMaskDeadband();
+			float step = min(AutoMaskDeadband(), float(AUTOMASK_STEP_MAX));
 			uint above = 0u;
 			for (int i = 0; i < AUTOMASK_STEP_MAX; i++)
 				above += tex2Dfetch(AutoMotionHist, int2(i, 0));
@@ -832,9 +836,13 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	float3 before = tex2D(AutoHistory, texcoord).rgb;
 	//The history is 8-bit, so its sample is already a level; the live sample is quantized onto that
 	//grid, so a sub-half-level change reads as exactly zero instead of a fraction.
-	float3 nowLevels = round(now * 255.0);
+	#if defined(BUFFER_COLOR_BIT_DEPTH) && BUFFER_COLOR_BIT_DEPTH == 8 && (!defined(BUFFER_COLOR_SPACE) || BUFFER_COLOR_SPACE <= 1)
+		float3 nowLevels = now * 255.0;
+	#else
+		float3 nowLevels = round(now * 255.0);
+		now = nowLevels / 255.0;
+	#endif
 	float3 beforeLevels = before * 255.0;
-	now = nowLevels / 255.0;
 	//A pinned colour shows no difference while it stays there, but that is saturation, not stillness,
 	//so a wholly clipped colour voids the still verdict.
 	float clipped = AutoMaskClipped(now, before);
@@ -922,7 +930,7 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 	held = state.y;
 
 	//.a drops still upright pixels from the denominator; real motion is kept so PS_Motion matches CS_Accum.
-	return float4(clamp(conf, -cost * AutoMaskMoveMemory, 1.0), held, motion,
+	return float4(max(conf, -cost * AutoMaskMoveMemory), held, motion,
 		(clipped == 0.0 && !upright) ? 1.0 : 0.0);
 }
 
@@ -1058,7 +1066,7 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 		float4 drift = tex2D(AutoDriftB, texcoord);
 	#endif
 	//Hoisted once for the whole loop: the lift is then one multiply and one max a tap, no branch.
-	float contourLift = AutoMaskContour ? 1.0 : 0.0;
+	float contourLift = float(AutoMaskContour);
 	float3 rgbCentre = tex2D(ReShade::BackBuffer, texcoord).rgb;
 	float lumaCentre = AutoMaskLuma(rgbCentre);
 	//The centre pixel's own claim is added once after the held-edge block so a dual claim is not doubled.
@@ -1068,7 +1076,7 @@ float4 PS_DilateH(float4 pos : SV_Position, float2 texcoord : TEXCOORD,
 	//not, so they are read only where the row cannot open the walk.
 	float rowNear = 0.0;
 	//A tap past every active term feeds nothing; retention still needs i = +-1 for rowNear.
-	float span = min(max(r, max(reach, AutoMaskEstablished ? 1.0 : 0.0)), AUTOMASK_DILATE_MAX);
+	float span = min(max(r, max(reach, float(AutoMaskEstablished))), AUTOMASK_DILATE_MAX);
 	#if AutoMaskEdgeHold == 1
 		float lumaLeft = 0.0;
 		float lumaRight = 0.0;
@@ -1227,7 +1235,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	float mask = centre.r;
 	float lumaCentre = centre.a;
 	//Hoisted as in the horizontal pass: one multiply and one max a tap, no second branch.
-	float contourLift = AutoMaskContour ? 1.0 : 0.0;
+	float contourLift = float(AutoMaskContour);
 	//The four runs through this pixel: its column, and its two diagonals. Its row is the centre's own
 	//count, already in .g, and the diagonals read the centre verdict .b so a contour inside a HUD
 	//cannot cost them, exactly as the row count is unbounded by luma.
