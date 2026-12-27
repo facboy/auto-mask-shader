@@ -371,8 +371,9 @@ looking at is current.
 - **The step readout, in the bottom-right corner and on the compute path only.** It draws the committed
   auto-detected step, 1–8, as a bitmap numeral read from the 1×1 `texAutoStep.r`, in bright red on a
   dark box, and only while **Auto-detect RGB step** is on. Off-GPU the guard is the check: the draw is behind
-  `AutoMaskCompute` *and* the toggle, so the pixel path and the toggle-off build must be **byte-identical** to the
-  pre-change build, and only the four compute variants' `PS_Restore` may move. On screen: with the toggle
+  `AutoMaskCompute`, `AutoMaskDiagnostics` *and* the toggle, so the pixel path, non-diagnostics builds
+  and the toggle-off build must be **byte-identical** to the pre-change build, and only the four
+  compute-diagnostics variants' `PS_Restore` may move. On screen: with diagnostics off or the toggle
   off there must be no digit at all; on, the digit must agree with the level the red implies — a clean
   scene settles low, a noisy one high — and it must change only when the auto-deadband commits, i.e. after
   `AUTOMASK_STEP_DWELL` frames, not every frame the histogram wobbles. Because it leads the mask by one

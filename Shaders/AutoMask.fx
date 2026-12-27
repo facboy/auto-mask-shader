@@ -1259,7 +1259,7 @@ float4 PS_DilateV(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 	uniform bool UIDebugProvenance <
 		__UNIFORM_SLIDER_BOOL1
 		ui_label = "Diagnostics: provenance view";
-		ui_tooltip = "On, the overlay shows why each masked pixel is masked.\nGreen: the accumulator claims it in its own right. Magenta: retention holds it. Blue: only the mask grow radius reached it.\nPlain picture where the mask does not cover the pixel";
+		ui_tooltip = "On, the overlay shows why each masked pixel is masked.\nGreen: the accumulator claims it in its own right. Cyan: a held edge claims it. Magenta: retention holds it. Blue: only the mask grow radius reached it.\nPlain picture where the mask does not cover the pixel";
 		ui_category = "Diagnostics";
 	> = false;
 
@@ -1366,17 +1366,22 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 		if (!UIDebugMotion && UIDebugProvenance){
 			float inMask = step(0.5, stored.a);
 			float held = (AutoMaskEstablished && step(0.75, stored.a) > 0.5) ? 1.0 : 0.0;
-			mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
-			     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0));
+			#if AutoMaskEdgeHold == 1
+				float edgeClaim = step(0.5, tex2D(AutoEdgeA, texcoord).r);
+				mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
+				     : (edgeClaim > 0.5 ? float3(0.0, 1.0, 1.0)
+				     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0)));
+			#else
+				mark = verdict >= 0.5 ? float3(0.0, 1.0, 0.0)
+				     : (held > 0.5 ? float3(1.0, 0.0, 1.0) : float3(0.25, 0.5, 1.0));
+			#endif
 			tint = inMask;
 		}
-		//Contour view: the pixels the crossing adds, in one flat hue with the mask untouched. An unclaimed
-		//pixel with a claimed cross neighbour whose luma step is past the boundary is what the crossing
-		//certifies. The taps run out to the grow radius, matching the cross the closing walks. Gated on the
-		//setting, so the view draws nothing while the crossing is off and the mask is not taking them.
+		//Contour view: the pixels the crossing adds, reading AutoHistory so anti-bloom and downstream
+		//effects cannot corrupt the luma step. Inequality matches AutoMaskEdgeKeep (<=).
 		if (!UIDebugMotion && UIDebugContour && AutoMaskContour){
 			float2 texel = BUFFER_PIXEL_SIZE;
-			float ownLuma = AutoMaskLuma(live);
+			float ownLuma = AutoMaskLuma(stored.rgb);
 			bool crossed = false;
 			int contourReach = int(floor(AutoMaskDilate + 0.5));
 			[loop]
@@ -1386,8 +1391,8 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 					int ox = (d == 0) ? k : ((d == 1) ? -k : 0);
 					int oy = (d == 2) ? k : ((d == 3) ? -k : 0);
 					float2 uv = texcoord + float2(ox, oy) * texel;
-					float stepLuma = abs(AutoMaskLuma(tex2D(ReShade::BackBuffer, uv).rgb) - ownLuma) * 255.0;
-					crossed = crossed || (step(0.5, tex2D(AutoAccumB, uv).r) * step(AutoMaskEdge, stepLuma) > 0.5);
+					float stepLuma = abs(AutoMaskLuma(tex2D(AutoHistory, uv).rgb) - ownLuma) * 255.0;
+					crossed = crossed || (step(0.5, tex2D(AutoAccumB, uv).r) > 0.5 && stepLuma > AutoMaskEdge);
 				}
 			}
 			mark = float3(1.0, 1.0, 0.0);   //yellow: what the crossing would add
@@ -1412,39 +1417,6 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 			}
 		#endif
 
-		#if AutoMaskCompute == 1
-			//Bottom-right readouts, each numeral on a darkened box. Both use the same per-digit cell, so
-			//the step digit and each level digit sit on one grid: three cells wide for the levels, one
-			//for the step. A cell is one digit's own aspect, since a numeral pixel smears in a box of any
-			//other shape, and the numeral inside it is narrower still so neighbours never meet.
-			float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
-			float2 cellMin = 1.0 - cellSize;
-			if (AutoMaskAutoStep && all(texcoord > cellMin)){
-				int step = clamp(int(tex2D(AutoStep, float2(0.5, 0.0)).r + 0.5), 1, 8);
-				color = AutoMaskCellDigit(color, (texcoord - cellMin) / cellSize, float3(1.0, 0.0, 0.0), step);
-			}
-			#if AutoMaskDiagnostics == 1
-				//Levels: darkest on top, lightest below, three cells each, in the block left of the step
-				//box. Both pairs are measured every frame, so the toggle only picks which is drawn. The
-				//block's right edge is the frame's, so its last column stands directly above the step cell.
-				float2 levelMin = cellMin - float2(2.0 * cellSize.x, 2.0 * cellSize.y);
-				if (all(texcoord > levelMin) && texcoord.x < 1.0 && texcoord.y < cellMin.y){
-					float4 level = tex2D(AutoLevel, float2(0.5, 0.0));
-					float2 cell = (texcoord - levelMin) / cellSize;
-					float darkest = UIDebugLevelsUnmasked ? level.b : level.r;
-					float lightest = UIDebugLevelsUnmasked ? level.a : level.g;
-					uint shown = uint(cell.y < 1.0 ? darkest : lightest);
-					//The digit comes from the cell the pixel is in, as an unsigned whole level: an int divide
-					//warns, and modulo is not a ReShade intrinsic.
-					uint slot = uint(cell.x);
-					uint hundreds = shown / 100u;
-					uint tens = (shown - hundreds * 100u) / 10u;
-					int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
-					color = AutoMaskCellDigit(color, float2(frac(cell.x), frac(cell.y)), float3(0.2, 1.0, 0.2), digit);
-				}
-			#endif
-		#endif
-
 		//Bottom-left diagnostic state marker: magenta=live, yellow=stopped. Reads the same statistic the
 		//gate reads, so the corner reports the gate rather than a second copy of its verdict.
 		if (texcoord.x < 0.01 && texcoord.y > 0.98){
@@ -1452,6 +1424,30 @@ float4 PS_Restore(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Tar
 				return float4(1.0, 0.0, 1.0, 1.0);
 			}
 			return float4(1.0, 1.0, 0.0, 1.0);
+		}
+	#endif
+
+	#if AutoMaskCompute == 1 && AutoMaskDiagnostics == 1
+		//Bottom-right readouts on one 3x5 glyph grid behind AutoMaskDiagnostics; the step box also tracks AutoMaskAutoStep.
+		float2 cellSize = float2(0.01, 0.01 * (5.0 / 3.0) * BUFFER_ASPECT_RATIO);
+		float2 cellMin = 1.0 - cellSize;
+		if (AutoMaskAutoStep && all(texcoord > cellMin)){
+			int step = clamp(int(tex2D(AutoStep, float2(0.5, 0.0)).r + 0.5), 1, 8);
+			color = AutoMaskCellDigit(color, (texcoord - cellMin) / cellSize, float3(1.0, 0.0, 0.0), step);
+		}
+		//Levels: darkest on top, lightest below, three cells each, flush right above the step cell.
+		float2 levelMin = cellMin - float2(2.0 * cellSize.x, 2.0 * cellSize.y);
+		if (all(texcoord > levelMin) && texcoord.x < 1.0 && texcoord.y < cellMin.y){
+			float4 level = tex2D(AutoLevel, float2(0.5, 0.0));
+			float2 cell = (texcoord - levelMin) / cellSize;
+			float darkest = UIDebugLevelsUnmasked ? level.b : level.r;
+			float lightest = UIDebugLevelsUnmasked ? level.a : level.g;
+			uint shown = uint(cell.y < 1.0 ? darkest : lightest);
+			uint slot = uint(cell.x);
+			uint hundreds = shown / 100u;
+			uint tens = (shown - hundreds * 100u) / 10u;
+			int digit = int(slot == 0u ? hundreds : (slot == 1u ? tens : shown - hundreds * 100u - tens * 10u));
+			color = AutoMaskCellDigit(color, float2(frac(cell.x), frac(cell.y)), float3(0.2, 1.0, 0.2), digit);
 		}
 	#endif
 

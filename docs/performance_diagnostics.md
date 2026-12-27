@@ -143,9 +143,10 @@ the bottom-right corner shows the committed step as a **digit**, 1–8, read fro
 because it names a number, and it leads the mask by one frame exactly as the corner marker leads the
 premise.
 
-It is guarded twice over, so the pixel path and the toggle-off build pay nothing: `texAutoStep` and its
-sampler exist only under `AutoMaskCompute`, and the draw is behind `AutoMaskAutoStep` — the value is only
-read when auto-detect is on. The glyph is a 3×5 bitmap numeral, drawn from UV space, not a font; the box
+It is guarded three ways, so the pixel path, non-diagnostics builds and the toggle-off build pay
+nothing in `PS_Restore`: `texAutoStep` and its sampler exist only under `AutoMaskCompute`, the glyph
+helpers and draw sit behind `AutoMaskDiagnostics`, and the draw is gated on `AutoMaskAutoStep` — the
+value is only read when auto-detect is on. The glyph is a 3×5 bitmap numeral, drawn from UV space, not a font; the box
 stays aspect-corrected so the bitmap pixels are square. It is drawn bright red on a darkened box.
 `AutoMaskDigit` collects the digit's lit pixels as a 15-bit bitmap, two digits packed to one `#define` and
 five `#define`s across the set, so it is one select, one shift and one masked test rather than a branch per

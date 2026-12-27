@@ -20,21 +20,21 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 - Result: `PASS -- every entry point compiled, with bytecode and a matching histogram` (32/32 variants, 0 warnings).
 - Representative instruction counts (`AutoMaskAntiBloom=1`, `AutoMaskEdgeHold=0`):
   - `default`: `PS_Accum` 90, `PS_Motion` 27, `PS_MotionAvg` 24, `PS_DilateH` 166, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 6.
-  - `diagnostics`: `PS_Restore` 119 (other passes match `default`).
-  - `default-compute`: `CS_Accum` 195, `CS_Finish` 66, `PS_DilateH` 170, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 6.
-  - `diagnostics-compute`: `CS_Accum` 221, `CS_Finish` 77, `PS_DilateH` 170, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 205.
+  - `diagnostics`: `PS_Restore` 109 (other passes match `default`).
+  - `default-compute`: `CS_Accum` 195, `CS_Finish` 66, `PS_DilateH` 170, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 45.
+  - `diagnostics-compute`: `CS_Accum` 221, `CS_Finish` 77, `PS_DilateH` 170, `PS_DilateV` 77, `PS_AntiBloom` 7, `PS_Restore` 195.
   - `default-depth`: `PS_Accum` 161, `PS_DilateH` 166, `PS_DilateV` 81 (other passes match `default`).
-  - `diagnostics-depth`: `PS_Restore` 170.
-  - `default-compute-depth`: `CS_Accum` 268, `CS_Finish` 66, `PS_DilateH` 170, `PS_DilateV` 81, `PS_AntiBloom` 7, `PS_Restore` 6.
-  - `diagnostics-compute-depth`: `CS_Accum` 294, `CS_Finish` 77, `PS_DilateH` 170, `PS_DilateV` 81, `PS_AntiBloom` 7, `PS_Restore` 254.
-- `*-edge` variants (`AutoMaskEdgeHold=1`) enable `texAutoEdgeA`/`texAutoEdgeB` (`PS_DilateH` 267 on `default-compute-depth-edge`, `PS_DilateV` 83).
+  - `diagnostics-depth`: `PS_Restore` 160.
+  - `default-compute-depth`: `CS_Accum` 268, `CS_Finish` 66, `PS_DilateH` 170, `PS_DilateV` 81, `PS_AntiBloom` 7, `PS_Restore` 45.
+  - `diagnostics-compute-depth`: `CS_Accum` 294, `CS_Finish` 77, `PS_DilateH` 170, `PS_DilateV` 81, `PS_AntiBloom` 7, `PS_Restore` 245.
+- `*-edge` variants (`AutoMaskEdgeHold=1`) enable `texAutoEdgeA`/`texAutoEdgeB` (`PS_DilateH` 267, `PS_DilateV` 83 on `default-compute-depth-edge`; `PS_Restore` 249 on `diagnostics-compute-depth-edge`).
 - `antibloom-off*` variants drop `PS_AntiBloom` with identical instruction counts and hashes on remaining entry points.
 
 ## 2. Shaders (`Shaders/AutoMask.fx` & `Shaders/AutoMask.fxh`)
 
 ### High / Correctness
 
-- **`UIDebugContour` samples post-anti-bloom `ReShade::BackBuffer` (`AutoMask.fx:1358-1379`).** `PS_Restore` reads `live` and `ReShade::BackBuffer` at neighbour taps after `PS_AntiBloom` blacks every claimed pixel to `(0, 0, 0)` and downstream effects run. The luma-step test compares against black instead of the untouched HUD colour; sample `AutoHistory` instead. Secondary discrepancies: `step(AutoMaskEdge, stepLuma)` tests `>=` while `AutoMaskEdgeKeep` tests `<=` (so crossing adds `>`), and the loop checks only a 4-way cross on `AutoAccumB.r` rather than the separable closing's `claimed` flag.
+- **[Fixed] `UIDebugContour` samples post-anti-bloom `ReShade::BackBuffer` (`AutoMask.fx:1358-1379`).** `PS_Restore` read `live` and `ReShade::BackBuffer` at neighbour taps after `PS_AntiBloom` blacked claimed pixels. Resolved: reads `stored.rgb` and `AutoHistory`, and uses `>` matching `AutoMaskEdgeKeep`'s `<=`. The loop still checks only a 4-way cross on `AutoAccumB.r`.
 - **[Fixed] `PS_DilateH` double-counts the centre pixel in `nearby` (`AutoMask.fx:960, 1059`).** `nearby` initializes to `step(0.5, centre.r)` and later executes `nearby += step(0.5, edge)`. Any pixel claimed by both the accumulator and `AutoMaskEdgeHold` contributes `2` to `texAutoDilate.g`, inflating `rowCount` and neighbours' `nearby` box counts in `PS_DilateV`. Resolved: `nearby` starts at `0.0` and adds `max(step(0.5, centre.r), step(0.5, edge))` once.
 - **[Fixed] `upright` exclusion diverges between `CS_Accum` and `PS_Accum`/`PS_Motion` (`AutoMask.fx:601-608, 845, 859-862`).** `CS_Accum` drops `upright` pixels from both `groupChanged` and `groupActive`. `PS_Accum` zeroed `.a` (`eligible`) for `upright` pixels while leaving `motion` in `.b`, so `PS_Motion` still counted changed `upright` pixels. Resolved: `PS_Accum` publishes `upright ? 0.0 : motion` in `.b`.
 - **[Fixed] `AutoMaskDepthInvariant` edge cases (`AutoMask.fxh:47-52`, `AutoMask.fx:552-561, 804-813`).** `normalize(cross(px - p, py - p))` divided by zero (`NaN`) on unbound `0.0` depth or clamped screen edges, and wide FOV with constant `1.0` depth dropped outer pixels from picture motion. Resolved: `AutoMaskDepthInvariant` and `UIDebugDepthNormal` guard `lenSq <= 1e-12`, and `CS_Accum`/`PS_Accum` compute `upright` only when `depthNow > 1e-5 && depthNow < 0.999`.
@@ -43,8 +43,8 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 ### Medium / Architecture, Diagnostics & Performance
 
 - **[Fixed] Unconditional `texAutoEdgeA`/`texAutoEdgeB` allocation and MRT writes (`AutoMask.fx:375-382, 926-933, 1068, 1075-1081, 1138, 1495-1520`).** Two full-resolution `R16F` targets (14.75 MB at 1440p, 33.18 MB at 4K) were allocated and written every frame even with `AutoMaskEdgeHold` off. Resolved: `AutoMaskEdgeHold` is a `#ifndef` switch (default `0`) guarding its uniforms, targets, samplers, helpers, and MRT bindings; `default` `PS_DilateH` drops from 270 to 166 instructions and `PS_DilateV` from 79 to 77.
-- **`UIDebugProvenance` mislabels held-edge pixels (`AutoMask.fx:1344-1356`).** A pixel claimed by `AutoMaskEdgeHold` (`verdict < 0.5`, `stored.a == 1.0`) renders magenta (retention) when `AutoMaskEstablished` is on, and blue (grow radius) when `AutoMaskEstablished` is off.
-- **Redundant `#if AutoMaskDiagnostics == 1` and step-readout guard (`AutoMask.fx:1317, 1398-1425`).** Line 1409 nests `#if AutoMaskDiagnostics == 1` inside an already-open `#if AutoMaskDiagnostics == 1` block. Because the step readout (`AutoMaskAutoStep`) sits inside the outer guard (and `AutoMaskDigit`/`AutoMaskCellDigit` at line 1277 require `AutoMaskDiagnostics == 1`), the step readout does not draw when `AutoMaskDiagnostics == 0`, contradicting `AGENTS.md`.
+- **[Fixed] `UIDebugProvenance` mislabels held-edge pixels (`AutoMask.fx:1344-1356`).** A pixel claimed by `AutoMaskEdgeHold` (`verdict < 0.5`, `stored.a == 1.0`) rendered magenta (retention) or blue (grow radius). Resolved: under `AutoMaskEdgeHold == 1`, `UIDebugProvenance` reads `AutoEdgeA` and draws held-edge claims in cyan.
+- **[Fixed] Redundant `#if AutoMaskDiagnostics == 1` and step-readout guard (`AutoMask.fx:1317, 1398-1425`).** Line 1409 nested `#if AutoMaskDiagnostics == 1` inside an already-open guard, hiding the step readout when `AutoMaskDiagnostics == 0`. Resolved: removed the redundant inner `#if AutoMaskDiagnostics == 1` guard; `AutoMaskDigit`/`AutoMaskCellDigit` and both bottom-right readouts sit behind `AutoMaskCompute == 1 && AutoMaskDiagnostics == 1`.
 
 ### Low / Cleanup & Consistency
 
@@ -77,13 +77,13 @@ Verification ran static review, `uv run tools/verify_shaders.py check-docs`, and
 
 ## 4. Prioritized Action Items
 
-1. Fix `UIDebugContour` (`AutoMask.fx:1358-1379`) to sample `AutoHistory` and match the closing's boundary inequality and claim semantics.
+1. [Fixed] Fix `UIDebugContour` (`AutoMask.fx:1358-1379`) to sample `AutoHistory` and match the closing's boundary inequality and claim semantics.
 2. [Fixed] Fix `PS_DilateH` (`AutoMask.fx:960, 1059`) so a pixel claimed by both accumulator and `AutoMaskEdgeHold` is counted once in `nearby`.
 3. [Fixed] Align `upright` exclusion between `PS_Accum`/`PS_Motion` and `CS_Accum` (`AutoMask.fx:601-608, 845, 859-862`).
 4. [Fixed] Guard `AutoMaskDepthInvariant` (`AutoMask.fxh:47-52`) against zero-length normals and unbound constant depth.
 5. [Fixed] Move the `Held edges` uniforms (`AutoMask.fx:185-237`) out of the middle of the `AutoMask` category so `AutoMask` renders as one contiguous heading.
 6. [Fixed in `8d009e8`] Reject negative `Content-Length`, close connections on early `POST` errors, and tighten `guard_includes` in `tools/fxc_endpoint.py`.
 7. [Fixed] Gate `texAutoEdgeA`/`texAutoEdgeB` behind a `#if` switch (or remove the targets) per `AGENTS.md`.
-8. Fix `UIDebugProvenance` held-edge labelling, remove the redundant nested `#if AutoMaskDiagnostics == 1` (and align the step-readout guard with `AGENTS.md`).
+8. [Fixed] Fix `UIDebugProvenance` held-edge labelling, remove the redundant nested `#if AutoMaskDiagnostics == 1` (and align the step-readout guard with `AGENTS.md`).
 9. [Fixed in `8d009e8`] Switch `tools/verify_shaders.py` guards from `without_comments` to `drop_comments_and_strings`, add WSL fallback in `d3dcompiler_path`, and add a timeout in `cmd_init`.
 10. Clean up minor items: drop dead `(1.0 - stable)` in `AutoMaskDecay`, add `[branch]` on `AutoMaskEdgeHold`/`AutoMaskNeighbour`, align `AutoMaskDensity` doc vs widget, sample `(0.5, 0.5)` for `AutoStep`/`AutoLevel`, and use `TemporaryDirectory` in `fxc_endpoint.py` (done in `8d009e8`).
