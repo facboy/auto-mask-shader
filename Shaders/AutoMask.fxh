@@ -58,7 +58,7 @@ float AutoMaskDepthMoved(float now, float beforeMin, float beforeMax, float metr
 float3 AutoMaskCamPos(float2 offset, float2 halfAngle, float depth)
 {
 	float3 ray = float3(offset * halfAngle, 1.0);
-	return depth * ray / length(ray);
+	return depth * ray * rsqrt(dot(ray, ray));
 }
 
 //Absolute unit normal from three camera-space taps; normalizes the tangents before crossing so the

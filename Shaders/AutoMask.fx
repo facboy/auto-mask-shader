@@ -597,7 +597,7 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 				float depthMin = depthBefore;
 				float depthMax = depthBefore;
 				[branch]
-				if (depthScale < 0.999){
+				if (depthScale < 0.999 && abs(depthNow - depthBefore) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE > AutoMaskDepthEps * 0.5){
 					float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 					[unroll]
 					for (int dy = -1; dy <= 1; dy++){
@@ -613,8 +613,9 @@ sampler AutoEdgeB { Texture = texAutoEdgeB; MinFilter = POINT; MagFilter = POINT
 				}
 				motion = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
 				//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
-				//interior depth so skybox and invalid values stay in the picture motion tally.
-				if (depthNow > 1e-5 && depthNow < 0.999){
+				//interior depth and skip when already moving or clipped, where upright is unused.
+				[branch]
+				if (clipped == 0.0 && motion < 0.001 && depthNow > 1e-5 && depthNow < 0.999){
 					float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
 					float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
 					float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
@@ -855,7 +856,7 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 			float depthMin = depthBefore;
 			float depthMax = depthBefore;
 			[branch]
-			if (depthScale < 0.999){
+			if (depthScale < 0.999 && abs(depthNow - depthBefore) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE > AutoMaskDepthEps * 0.5){
 				float2 jitterStep = max(floor(1.0 / depthScale), 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 				[unroll]
 				for (int dy = -1; dy <= 1; dy++){
@@ -871,8 +872,9 @@ float4 PS_Accum(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV_Targe
 			}
 			motion = AutoMaskDepthMoved(depthNow, depthMin, depthMax, AutoMaskDepthEps);
 			//A floor or ceiling faces up, so a walk across it changes no pixel's depth there. Guard on
-			//interior depth so skybox and invalid values stay in the picture motion tally.
-			if (depthNow > 1e-5 && depthNow < 0.999){
+			//interior depth and skip when already moving or clipped, where upright is unused.
+			[branch]
+			if (clipped == 0.0 && motion < 0.001 && depthNow > 1e-5 && depthNow < 0.999){
 				float2 halfFOV = tan(radians(AutoMaskDepthFOV) * 0.5) * float2(BUFFER_ASPECT_RATIO, 1.0);
 				float2 depthDx = float2(BUFFER_RCP_WIDTH / depthScale, 0.0);
 				float2 depthDy = float2(0.0, BUFFER_RCP_HEIGHT / depthScale);
